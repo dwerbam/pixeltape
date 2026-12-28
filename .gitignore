@@ -1,0 +1,12 @@
+.DS_Store
+**/*.log
+*.db
+*.db-wal
+*.db-shm
+
+# Android / Gradle (native-app)
+native-app/.gradle/
+native-app/.kotlin/
+native-app/build/
+native-app/app/build/
+native-app/local.properties

@@ -1,0 +1,153 @@
+package com.dwerbam.pixeltape.ui
+
+/** Idiomas de la interfaz (persistidos en ConfigStore.language). */
+enum class AppLang(val code: String, val nativeName: String) {
+    EN("en", "English"),
+    ES("es", "Español"),
+    IT("it", "Italiano"),
+    FR("fr", "Français"),
+    DE("de", "Deutsch"),
+    PT("pt", "Português");
+
+    companion object {
+        fun fromCode(code: String?): AppLang =
+            entries.firstOrNull { it.code.equals(code, true) } ?: EN
+    }
+}
+
+private fun pick(lang: AppLang, en: String, es: String, it: String, fr: String, de: String, pt: String): String =
+    when (lang) {
+        AppLang.EN -> en
+        AppLang.ES -> es
+        AppLang.IT -> it
+        AppLang.FR -> fr
+        AppLang.DE -> de
+        AppLang.PT -> pt
+    }
+
+/** Textos en 6 idiomas; claves s_* en los seis a la vez. */
+class Strings(val lang: AppLang) {
+    val s_appName = "PIXEL TAPE"
+    val s_online get() = pick(lang, "ONLINE", "ONLINE", "ONLINE", "EN LIGNE", "ONLINE", "ONLINE")
+
+    val s_tabPlay get() = pick(lang, "PLAY", "PLAY", "RIPRODUCI", "LECTURE", "ABSPIELEN", "REPRODUZIR")
+    val s_tabExplore get() = pick(lang, "EXPLORE", "EXPLORAR", "ESPLORA", "EXPLORER", "ERKUNDEN", "EXPLORAR")
+    val s_tabLocal get() = pick(lang, "LOCAL", "LOCAL", "LOCALE", "LOCAL", "LOKAL", "LOCAL")
+    val s_tabSettings get() = pick(lang, "SETTINGS", "AJUSTES", "IMPOSTAZIONI", "RÉGLAGES", "EINSTELLUNGEN", "AJUSTES")
+    val s_songs get() = pick(lang, "songs", "canciones", "brani", "titres", "Titel", "músicas")
+    val s_up get() = pick(lang, "Up", "Subir", "Su", "Monter", "Nach oben", "Subir")
+    val s_refresh get() = pick(lang, "Refresh", "Actualizar", "Aggiorna", "Actualiser", "Aktualisieren", "Atualizar")
+    val s_searchInExplore get() = pick(lang, "Search in EXPLORE", "Buscar en EXPLORAR", "Cerca in ESPLORA", "Rechercher dans EXPLORER", "In ERKUNDEN suchen", "Buscar em EXPLORAR")
+    val s_searchInLocal get() = pick(lang, "Search in LOCAL", "Buscar en LOCAL", "Cerca in LOCALE", "Rechercher dans LOCAL", "In LOKAL suchen", "Buscar em LOCAL")
+    val s_closeSearch get() = pick(lang, "Close search", "Cerrar búsqueda", "Chiudi ricerca", "Fermer la recherche", "Suche schließen", "Fechar pesquisa")
+    val s_clearSearch get() = pick(lang, "Clear search", "Limpiar búsqueda", "Cancella ricerca", "Effacer la recherche", "Suche löschen", "Limpar pesquisa")
+    val s_search get() = pick(lang, "Search…", "Buscar…", "Cerca…", "Rechercher…", "Suchen…", "Pesquisar…")
+    val s_searchAlbumSong get() = pick(lang, "Search album/song…", "Buscar álbum/canción…", "Cerca album/brano…", "Rechercher album/titre…", "Album/Titel suchen…", "Pesquisar álbum/música…")
+    val s_loading get() = pick(lang, "Loading", "Cargando", "Caricamento", "Chargement", "Laden", "Carregando")
+    val s_connectingPlayer get() = pick(lang, "Connecting player…", "Conectando reproductor…", "Connessione al lettore…", "Connexion au lecteur…", "Player wird verbunden…", "Conectando reprodutor…")
+
+    val s_nowPlaying get() = pick(lang, "♪ NOW PLAYING", "♪ NOW PLAYING", "♪ ORA IN RIPRODUZIONE", "♪ EN COURS DE LECTURE", "♪ LÄUFT JETZT", "♪ A TOCAR")
+    val s_noCassette get() = pick(lang, "— NO CASSETTE —", "— SIN CASSETTE —", "— SENZA CASSETTA —", "— PAS DE CASSETTE —", "— KEINE KASSETTE —", "— SEM CASSETE —")
+    val s_shuffle get() = pick(lang, "⇄ SHUFFLE", "⇄ SHUFFLE", "⇄ RANDOM", "⇄ ALÉATOIRE", "⇄ ZUFALL", "⇄ ALEATÓRIO")
+    val s_repeat get() = pick(lang, "REPEAT", "REPEAT", "RIPETI", "RÉPÉTER", "WIEDERHOLEN", "REPETIR")
+    val s_repeatOff get() = pick(lang, "OFF", "OFF", "OFF", "OFF", "AUS", "OFF")
+    val s_repeatAll get() = pick(lang, "ALL", "ALL", "TUTTI", "TOUT", "ALLE", "TUDO")
+    val s_repeatOne get() = pick(lang, "ONE", "ONE", "UNO", "UN", "EINS", "UM")
+
+    val s_empty get() = pick(lang, "Empty.", "Vacío.", "Vuoto.", "Vide.", "Leer.", "Vazio.")
+    val s_noSourcesAdd get() = pick(lang, "No sources. Add one in SETTINGS.", "Sin fuentes. Añade una en AJUSTES.", "Nessuna sorgente. Aggiungine una in IMPOSTAZIONI.", "Aucune source. Ajoutez-en une dans RÉGLAGES.", "Keine Quellen. Fügen Sie eine in EINSTELLUNGEN hinzu.", "Sem fontes. Adicione uma em AJUSTES.")
+    val s_folder get() = pick(lang, "folder", "carpeta", "cartella", "dossier", "Ordner", "pasta")
+    val s_downloadAlbum get() = pick(lang, "Download album", "Descargar álbum", "Scarica album", "Télécharger l'album", "Album herunterladen", "Baixar álbum")
+    val s_saved get() = pick(lang, "Saved", "Guardada", "Salvato", "Enregistré", "Gespeichert", "Salvo")
+    val s_savedFolder get() = pick(lang, "✔ Saved", "✔ Guardada", "✔ Salvata", "✔ Enregistré", "✔ Gespeichert", "✔ Salvo")
+    val s_partlySavedFolder get() = pick(lang, "Partly saved", "Parcialmente guardada", "Parzialmente salvata", "Partiellement enregistré", "Teilweise gespeichert", "Parcialmente salvo")
+    val s_inQueue get() = pick(lang, "In queue", "En cola", "In coda", "En file", "In Warteschlange", "Na fila")
+    val s_save get() = pick(lang, "Save", "Guardar", "Salva", "Enregistrer", "Speichern", "Guardar")
+    val s_unsupportedFormatPrefix get() = pick(lang, "⚠ Unsupported format: .", "⚠ Formato no soportado: .", "⚠ Formato non supportato: .", "⚠ Format non pris en charge : .", "⚠ Nicht unterstütztes Format: .", "⚠ Formato não suportado: .")
+    val s_folderNoAudio get() = pick(lang, "⚠ Folder contains no audio.", "⚠ La carpeta no contiene audio.", "⚠ La cartella non contiene audio.", "⚠ Le dossier ne contient pas d'audio.", "⚠ Der Ordner enthält kein Audio.", "⚠ A pasta não contém áudio.")
+    val s_playlistNoSongs get() = pick(lang, "⚠ Playlist contains no playable songs.", "⚠ La lista no contiene canciones reproducibles.", "⚠ La playlist non contiene brani riproducibili.", "⚠ La playlist ne contient aucun titre lisible.", "⚠ Die Playlist enthält keine abspielbaren Titel.", "⚠ A playlist não contém músicas reproduzíveis.")
+    val s_albumQueuedPrefix get() = pick(lang, "⬇ Album queued: ", "⬇ Álbum en cola: ", "⬇ Album in coda: ", "⬇ Album en file : ", "⬇ Album in Warteschlange: ", "⬇ Álbum na fila: ")
+    val s_alreadyQueued get() = pick(lang, "Already in queue or saved.", "Ya está en la cola o guardado.", "Già in coda o salvato.", "Déjà en file ou enregistré.", "Bereits in Warteschlange oder gespeichert.", "Já está na fila ou salvo.")
+    val s_folderDownloadFailed get() = pick(lang, "Could not download folder.", "No se pudo descargar la carpeta.", "Impossibile scaricare la cartella.", "Impossible de télécharger le dossier.", "Ordner konnte nicht heruntergeladen werden.", "Não foi possível baixar a pasta.")
+    val s_cover get() = pick(lang, "Cover", "Portada", "Copertina", "Pochette", "Cover", "Capa")
+    val s_viewCover get() = pick(lang, "View cover", "Ver portada", "Visualizza copertina", "Voir la pochette", "Cover anzeigen", "Ver capa")
+    val s_close get() = pick(lang, "Close", "Cerrar", "Chiudi", "Fermer", "Schließen", "Fechar")
+
+    val s_queue get() = pick(lang, "⬇ QUEUE", "⬇ COLA", "⬇ CODA", "⬇ FILE", "⬇ WARTESCHLANGE", "⬇ FILA")
+    val s_downloading get() = pick(lang, "downloading", "descargando", "scaricamento", "téléchargement", "wird heruntergeladen", "baixando")
+    val s_queued get() = pick(lang, "queued", "En cola", "in coda", "en file", "wartet", "na fila")
+    val s_paused get() = pick(lang, "paused", "pausado", "in pausa", "en pause", "pausiert", "pausado")
+    val s_errors get() = pick(lang, "errors", "errores", "errori", "erreurs", "Fehler", "erros")
+    val s_done get() = pick(lang, "done", "hecho", "completato", "terminé", "fertig", "feito")
+    val s_andMore get() = pick(lang, "more…", "más…", "altri…", "autres…", "weitere…", "mais…")
+    val s_pauseBtn get() = pick(lang, "❚❚ PAUSE", "❚❚ PAUSA", "❚❚ PAUSA", "❚❚ PAUSE", "❚❚ PAUSE", "❚❚ PAUSAR")
+    val s_cancel get() = pick(lang, "✖ CANCEL", "✖ CANCELAR", "✖ ANNULLA", "✖ ANNULER", "✖ ABBRECHEN", "✖ CANCELAR")
+    val s_resume get() = pick(lang, "▶ RESUME", "▶ SEGUIR", "▶ RIPRENDI", "▶ REPRENDRE", "▶ FORTSETZEN", "▶ CONTINUAR")
+    val s_remove get() = pick(lang, "✖ REMOVE", "✖ QUITAR", "✖ RIMUOVI", "✖ RETIRER", "✖ ENTFERNEN", "✖ REMOVER")
+    val s_hide get() = pick(lang, "HIDE", "OCULTAR", "NASCONDI", "MASQUER", "AUSBLENDEN", "OCULTAR")
+    val s_nothingSaved get() = pick(lang, "Nothing saved.", "Nada guardado.", "Nulla di salvato.", "Rien d'enregistré.", "Nichts gespeichert.", "Nada salvo.")
+    val s_noResults get() = pick(lang, "No results.", "Sin resultados.", "Nessun risultato.", "Aucun résultat.", "Keine Ergebnisse.", "Sem resultados.")
+    val s_results get() = pick(lang, "result(s)", "resultado(s)", "risultato/i", "résultat(s)", "Ergebnis(se)", "resultado(s)")
+    val s_delete get() = pick(lang, "Delete", "Borrar", "Elimina", "Supprimer", "Löschen", "Excluir")
+    val s_deleteAllLocal get() = pick(lang, "🗑 DELETE ALL LOCAL", "🗑 BORRAR TODO LO LOCAL", "🗑 ELIMINA TUTTO IL LOCALE", "🗑 SUPPRIMER TOUT LE LOCAL", "🗑 ALLES LOKALE LÖSCHEN", "🗑 EXCLUIR TUDO LOCAL")
+    val s_allDeletedLocal get() = pick(lang, "🗑 All local content deleted.", "🗑 Todo borrado de LOCAL.", "🗑 Tutto il contenuto locale eliminato.", "🗑 Tout le contenu local a été supprimé.", "🗑 Alle lokalen Inhalte gelöscht.", "🗑 Todo o conteúdo local excluído.")
+    val s_folderSuffix get() = pick(lang, " · 📁 folder", " · 📁 carpeta", " · 📁 cartella", " · 📁 dossier", " · 📁 Ordner", " · 📁 pasta")
+    val s_playFolder get() = pick(lang, "Play folder", "Reproducir carpeta", "Riproduci cartella", "Lire le dossier", "Ordner abspielen", "Reproduzir pasta")
+    val s_deletedPrefix get() = pick(lang, "🗑 Deleted: ", "🗑 Borrado: ", "🗑 Eliminato: ", "🗑 Supprimé : ", "🗑 Gelöscht: ", "🗑 Excluído: ")
+    val s_folderDeletedPrefix get() = pick(lang, "🗑 Folder deleted: ", "🗑 Carpeta borrada: ", "🗑 Cartella eliminata: ", "🗑 Dossier supprimé : ", "🗑 Ordner gelöscht: ", "🗑 Pasta excluída: ")
+
+    val s_sources get() = pick(lang, "SOURCES", "FUENTES", "SORGENTI", "SOURCES", "QUELLEN", "FONTES")
+    val s_noSources get() = pick(lang, "No sources.", "Sin fuentes.", "Nessuna sorgente.", "Aucune source.", "Keine Quellen.", "Sem fontes.")
+    val s_edit get() = pick(lang, "EDIT", "EDITAR", "MODIFICA", "MODIFIER", "BEARBEITEN", "EDITAR")
+    val s_new get() = pick(lang, "＋ NEW", "＋ NUEVA", "＋ NUOVA", "＋ NOUVELLE", "＋ NEU", "＋ NOVA")
+    val s_deleteAll get() = pick(lang, "DELETE ALL", "BORRAR TODO", "ELIMINA TUTTO", "TOUT SUPPRIMER", "ALLES LÖSCHEN", "EXCLUIR TUDO")
+    val s_downloads get() = pick(lang, "DOWNLOADS", "DESCARGAS", "DOWNLOAD", "TÉLÉCHARGEMENTS", "DOWNLOADS", "DOWNLOADS")
+    val s_internal get() = pick(lang, "Internal", "Interno", "Interno", "Interne", "Intern", "Interno")
+    val s_folderChosenPrefix get() = pick(lang, "✔ Folder chosen: ", "✔ Carpeta elegida: ", "✔ Cartella scelta: ", "✔ Dossier choisi : ", "✔ Ordner gewählt: ", "✔ Pasta escolhida: ")
+    val s_forget get() = pick(lang, "FORGET", "OLVIDAR", "DIMENTICA", "OUBLIER", "VERGESSEN", "ESQUECER")
+    val s_deleted get() = pick(lang, "Deleted.", "Borrado.", "Eliminato.", "Supprimé.", "Gelöscht.", "Excluído.")
+    val s_savedOk get() = pick(lang, "✔ Saved.", "✔ Guardada.", "✔ Salvato.", "✔ Enregistré.", "✔ Gespeichert.", "✔ Salvo.")
+    val s_source get() = pick(lang, "SOURCE", "FUENTE", "SORGENTE", "SOURCE", "QUELLE", "FONTE")
+    val s_name get() = pick(lang, "Name", "Nombre", "Nome", "Nom", "Name", "Nome")
+    val s_url get() = pick(lang, "URL", "URL", "URL", "URL", "URL", "URL")
+    val s_user get() = pick(lang, "User", "Usuario", "Utente", "Utilisateur", "Benutzer", "Usuário")
+    val s_password get() = pick(lang, "Password", "Contraseña", "Password", "Mot de passe", "Passwort", "Senha")
+    val s_initialFolder get() = pick(lang, "Initial folder", "Carpeta inicial", "Cartella iniziale", "Dossier initial", "Startordner", "Pasta inicial")
+    val s_sftpHost get() = pick(lang, "SFTP host", "Host SFTP", "Host SFTP", "Hôte SFTP", "SFTP-Host", "Host SFTP")
+    val s_port get() = pick(lang, "Port", "Puerto", "Porta", "Port", "Port", "Porta")
+    val s_sftpUser get() = pick(lang, "SFTP user", "Usuario SFTP", "Utente SFTP", "Utilisateur SFTP", "SFTP-Benutzer", "Usuário SFTP")
+    val s_sftpPassword get() = pick(lang, "SFTP password", "Contraseña SFTP", "Password SFTP", "Mot de passe SFTP", "SFTP-Passwort", "Senha SFTP")
+    val s_keyPath get() = pick(lang, "SSH key path (optional)", "Ruta clave SSH (opcional)", "Percorso chiave SSH (opzionale)", "Chemin de la clé SSH (optionnel)", "SSH-Schlüsselpfad (optional)", "Caminho da chave SSH (opcional)")
+    val s_sftpInitialFolder get() = pick(lang, "Initial SFTP folder", "Carpeta inicial SFTP", "Cartella iniziale SFTP", "Dossier initial SFTP", "SFTP-Startordner", "Pasta inicial SFTP")
+    val s_sftpNote get() = pick(lang, "Direct SFTP (no bridge). Requires JSch in the APK.", "SFTP directo (sin puente). Requiere JSch en el APK.", "SFTP diretto (senza bridge). Richiede JSch nell'APK.", "SFTP direct (sans pont). Nécessite JSch dans l'APK.", "Direktes SFTP (ohne Bridge). Erfordert JSch in der APK.", "SFTP direto (sem ponte). Requer JSch no APK.")
+    val s_saveBtn get() = pick(lang, "SAVE", "GUARDAR", "SALVA", "ENREGISTRER", "SPEICHERN", "SALVAR")
+    val s_cancelBtn get() = pick(lang, "CANCEL", "CANCELAR", "ANNULLA", "ANNULER", "ABBRECHEN", "CANCELAR")
+    val s_language get() = pick(lang, "LANGUAGE", "IDIOMA", "LINGUA", "LANGUE", "SPRACHE", "IDIOMA")
+
+    val s_certTitle get() = pick(lang, "🔒 Unverified certificate", "🔒 Certificado no verificado", "🔒 Certificato non verificato", "🔒 Certificat non vérifié", "🔒 Nicht verifiziertes Zertifikat", "🔒 Certificado não verificado")
+    val s_trust get() = pick(lang, "TRUST", "CONFIAR", "CONFIDA", "FAIRE CONFIANCE", "VERTRAUEN", "CONFIRMAR")
+    val s_certBody get() = pick(lang,
+        "Trust THIS certificate for this server? The fingerprint will be saved and you won't be asked again (if it changes, you'll be notified).",
+        "¿Confiar en ESTE certificado para este servidor? Se guardará la huella y no volverá a preguntar (si cambia, te avisaré).",
+        "Fidarsi di QUESTO certificato per questo server? L'impronta verrà salvata e non verrà più chiesto (se cambia, sarai avvisato).",
+        "Faire confiance à CE certificat pour ce serveur ? L'empreinte sera enregistrée et vous ne serez plus interrogé (en cas de changement, vous serez averti).",
+        "Diesem Zertifikat für diesen Server vertrauen? Der Fingerabdruck wird gespeichert und Sie werden nicht mehr gefragt (bei Änderungen werden Sie benachrichtigt).",
+        "Confiar NESTE certificado para este servidor? A impressão digital será salva e você não será perguntado novamente (se mudar, você será avisado)."
+    )
+    val s_host get() = pick(lang, "Host", "Host", "Host", "Hôte", "Host", "Host")
+    val s_subject get() = pick(lang, "Subject", "Titular", "Soggetto", "Titulaire", "Inhaber", "Titular")
+    val s_issuer get() = pick(lang, "Issuer", "Emisor", "Emittente", "Émetteur", "Aussteller", "Emissor")
+    val s_expires get() = pick(lang, "Expires", "Caduca", "Scade", "Expire le", "Gültig bis", "Validade")
+
+    fun fmtSongs(count: Int, sizeText: String): String = "$count $s_songs · $sizeText"
+    fun fmtResults(count: Int): String = "$count $s_results"
+}
+
+fun langLocale(lang: AppLang): java.util.Locale = when (lang) {
+    AppLang.EN -> java.util.Locale.ENGLISH
+    AppLang.ES -> java.util.Locale("es", "ES")
+    AppLang.IT -> java.util.Locale.ITALIAN
+    AppLang.FR -> java.util.Locale.FRENCH
+    AppLang.DE -> java.util.Locale.GERMAN
+    AppLang.PT -> java.util.Locale("pt", "PT")
+}

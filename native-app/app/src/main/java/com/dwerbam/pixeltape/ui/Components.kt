@@ -1,0 +1,384 @@
+package com.dwerbam.pixeltape.ui
+
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlin.math.*
+
+/** Ancho de contenido centrado (móvil primero; en pantallas anchas no se estira). */
+val ContentMaxWidth = 560.dp
+
+@Composable
+fun CenteredColumn(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Column(modifier.widthIn(max = ContentMaxWidth).fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+fun PixelFrame(modifier: Modifier = Modifier, border: Color = PixelCyan, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = modifier
+            .background(PixelPanel)
+            .border(2.dp, border)
+            .padding(12.dp),
+        content = content
+    )
+}
+
+/** EQ fijo. realLevel!=null solo con señal real; si no, animación. */
+@Composable
+fun EqBars(playing: Boolean, realLevel: Float? = null, modifier: Modifier = Modifier) {
+    val bars = remember { List(12) { 0.35f + kotlin.random.Random.nextFloat() * 0.65f } }
+    val totalHeight = 26.dp
+    Row(
+        modifier.height(totalHeight),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        bars.forEachIndexed { i, base ->
+            val phase = rememberInfiniteTransition(label = "eq$i")
+            val anim by phase.animateFloat(
+                initialValue = if (playing) base * 0.4f else 0.25f,
+                targetValue = if (playing) base else 0.25f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(480 + i * 37, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "eqv$i"
+            )
+            val frac = if (realLevel != null && playing) {
+                val wave = (0.55f + 0.45f * ((i * 37) % 10) / 10f)
+                val level = realLevel.coerceIn(0.05f, 1f)
+                (anim.coerceIn(0f, 1f) * 0.45f + level * wave * 0.75f).coerceIn(0.08f, 1f)
+            } else {
+                anim.coerceIn(0f, 1f)
+            }
+            Box(
+                Modifier.width(13.dp).height(totalHeight).background(Color.Transparent)
+            ) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter)
+                        .width(13.dp)
+                        .height((totalHeight.value * frac).dp)
+                        .background(if (i % 2 == 0) PixelCyan else PixelMagenta)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LedDot(on: Boolean, size: androidx.compose.ui.unit.Dp = 12.dp) {
+    val transition = rememberInfiniteTransition(label = "led")
+    val alpha by transition.animateFloat(
+        initialValue = if (on) 0.55f else 1f,
+        targetValue = if (on) 1f else 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "ledpulse"
+    )
+    Box(
+        Modifier.size(size)
+            .background(if (on) PixelGreen.copy(alpha = alpha) else Color(0xFF3A2780))
+    )
+}
+
+/** Identidad por álbum desde hash: paleta, manchas, serie y tipo. */
+data class CassetteIdentity(
+    val seed4: Int,
+    val shell: Color,
+    val shellDark: Color,
+    val accent: Color,
+    val labelBg: Color,
+    val labelText: Color,
+    val brandText: Color,
+    val onShellText: Color,
+    val spots: List<Spot>,
+    val serial: String,
+    val typeLabel: String,
+    val bold: Boolean
+) {
+    data class Spot(val x: Float, val y: Float, val r: Float, val alpha: Float, val light: Boolean)
+}
+
+private fun seededRandom(seed: Int): () -> Float {
+    var s = (seed * 1103515245 + 12345).let { if (it < 0) -it else it }
+    if (s == 0) s = 1
+    return {
+        s = (s * 1103515245 + 12345) and 0x7fffffff
+        (s % 10000) / 10000f
+    }
+}
+
+private fun luminance(c: Color): Float =
+    0.2126f * c.red + 0.7152f * c.green + 0.0722f * c.blue
+
+private fun onColor(bg: Color): Color =
+    if (luminance(bg) > 0.55f) Color(0xFF12041F) else Color(0xFFF4F1FF)
+
+fun cassetteIdentityFor(albumKey: String): CassetteIdentity {
+    var h = 2166136261u
+    for (ch in albumKey) {
+        h = h xor ch.code.toUInt()
+        h *= 16777619u
+    }
+    val seed4 = (h and 0xFFFFu).toInt()
+    val rnd = seededRandom(seed4 + 7)
+    val palettes = listOf(
+        Triple(Color(0xFF170A33), Color(0xFF00E5FF), Color(0xFFFFE600)),
+        Triple(Color(0xFF2B0A1E), Color(0xFFFF2E88), Color(0xFFFFE600)),
+        Triple(Color(0xFF06231F), Color(0xFF3DFF7A), Color(0xFFE8E6FF)),
+        Triple(Color(0xFF3A1C00), Color(0xFFFF9F1C), Color(0xFF12041F)),
+        Triple(Color(0xFF101E42), Color(0xFF7DD3FC), Color(0xFFF4F1FF)),
+        Triple(Color(0xFFE8E6FF), Color(0xFFFF2E88), Color(0xFF170A33)),
+        Triple(Color(0xFFFFE600), Color(0xFF170A33), Color(0xFF170A33)),
+        Triple(Color(0xFF1E1B4B), Color(0xFFA5B4FC), Color(0xFFFFE600))
+    )
+    val (shell, accent, labelBg) = palettes[seed4 % palettes.size]
+    val shellDark = Color(
+        red = (shell.red * 0.55f).coerceIn(0f, 1f),
+        green = (shell.green * 0.55f).coerceIn(0f, 1f),
+        blue = (shell.blue * 0.55f).coerceIn(0f, 1f)
+    )
+    val spots = (0 until 3 + (seed4 % 4)).map {
+        CassetteIdentity.Spot(
+            x = 16f + rnd() * 268f,
+            y = 42f + rnd() * 150f,
+            r = 4f + rnd() * 13f,
+            alpha = 0.10f + rnd() * 0.16f,
+            light = rnd() > 0.5f
+        )
+    }
+    val types = listOf("TYPE I", "TYPE II", "CHROME", "NORMAL", "CrO2")
+    return CassetteIdentity(
+        seed4 = seed4,
+        shell = shell,
+        shellDark = shellDark,
+        accent = accent,
+        labelBg = labelBg,
+        labelText = onColor(labelBg),
+        brandText = onColor(shell),
+        onShellText = onColor(shell),
+        spots = spots,
+        serial = "%04d".format(seed4),
+        typeLabel = types[(seed4 / 7) % types.size],
+        bold = seed4 % 3 != 0
+    )
+}
+
+fun albumKeyOf(subtitle: String, title: String): String {
+    val path = subtitle.removePrefix("💾 ").trim()
+    if (path.isBlank()) return title
+    val parts = path.split("/").filter { it.isNotEmpty() }
+    return when {
+        parts.size >= 3 -> parts[parts.lastIndex - 2]
+        parts.size == 2 -> parts[0]
+        else -> title
+    }
+}
+
+/** Cassette por álbum. Ambas bobinas mismo sentido; menos cinta = más rápido. */
+@Composable
+fun CassetteView(
+    title: String,
+    playing: Boolean,
+    progress: Float,
+    albumKey: String = title,
+    modifier: Modifier = Modifier
+) {
+    val identity = remember(albumKey) { cassetteIdentityFor(albumKey) }
+    var angleL by remember(albumKey) { mutableFloatStateOf(0f) }
+    var angleR by remember(albumKey) { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing, progress) {
+        if (!playing) return@LaunchedEffect
+        while (true) {
+            val rL = 13f + 31f * (1f - progress.coerceIn(0f, 1f))
+            val rR = 13f + 31f * progress.coerceIn(0f, 1f)
+            angleL += (150f / max(rL, 12f)) * 1.15f
+            angleR += (150f / max(rR, 12f)) * 1.15f
+            delay(16)
+        }
+    }
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.widthIn(max = 520.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxWidth().aspectRatio(318f / 190f)) {
+                val w = size.width; val h = size.height
+                val ox = -6f; val oy = 24f
+                val vw = 318f; val vh = 190f
+                val sx = w / vw; val sy = h / vh
+                fun X(v: Float): Float = (v - ox) * sx
+                fun Y(v: Float): Float = (v - oy) * sy
+                drawRect(Color.Black.copy(alpha = 0.55f), Offset(X(10f), Y(38f)), androidx.compose.ui.geometry.Size(X(300f), Y(174f)))
+                val gradSteps = 12
+                for (i in 0 until gradSteps) {
+                    val t = i.toFloat() / gradSteps
+                    val col = Color(
+                        red = identity.shell.red + (identity.shellDark.red - identity.shell.red) * t,
+                        green = identity.shell.green + (identity.shellDark.green - identity.shell.green) * t,
+                        blue = identity.shell.blue + (identity.shellDark.blue - identity.shell.blue) * t
+                    )
+                    drawRect(col, Offset(X(2f), Y(30f) + (Y(174f) / gradSteps) * i), androidx.compose.ui.geometry.Size(X(300f), Y(174f) / gradSteps + 1f))
+                }
+                for (sp in identity.spots) {
+                    drawCircle(
+                        (if (sp.light) Color.White else Color.Black).copy(alpha = sp.alpha),
+                        sp.r * sx, Offset(X(sp.x), Y(sp.y))
+                    )
+                }
+                drawRect(identity.accent, Offset(X(2f), Y(30f)), androidx.compose.ui.geometry.Size(X(300f), Y(174f)), style = Stroke(3f))
+                drawRect(identity.accent.copy(alpha = 0.35f), Offset(X(10f), Y(38f)), androidx.compose.ui.geometry.Size(X(284f), Y(158f)), style = Stroke(1.5f))
+                drawRect(Color(0xFF0D071F), Offset(X(34f), Y(62f)), androidx.compose.ui.geometry.Size(X(244f), Y(98f)))
+                val prog = progress.coerceIn(0f, 1f)
+                val rL = (13f + 31f * (1f - prog)) * sx
+                val rR = (13f + 31f * prog) * sx
+                val cL = Offset(X(102f), Y(111f))
+                val cR = Offset(X(210f), Y(111f))
+                fun pack(c: Offset, r: Float) {
+                    drawCircle(Color(0xFF241A12), r, c)
+                    var rr = r
+                    while (rr > 22f * sx) {
+                        rr -= 5f * sx
+                        drawCircle(Color(0xFF17110B), rr, c, style = Stroke(1.2f * sx))
+                    }
+                }
+                pack(cL, rL); pack(cR, rR)
+                fun hub(c: Offset, angle: Float) {
+                    rotate(angle, c) {
+                        drawCircle(Color(0xFFE8E6FF), 21f * sx, c, style = Stroke(5f * sx))
+                        drawCircle(Color(0xFF0D071F), 13f * sx, c)
+                        drawCircle(Color(0xFFE8E6FF), 13f * sx, c, style = Stroke(2f))
+                        for (i in 0 until 6) {
+                            val a = Math.toRadians((i * 60).toDouble())
+                            val tip = Offset(c.x + (11f * sx * cos(a)).toFloat(), c.y + (11f * sy * sin(a)).toFloat())
+                            drawLine(Color(0xFFE8E6FF), c, tip, strokeWidth = 4f * sx)
+                        }
+                        drawCircle(Color(0xFF0D071F), 3.2f * sx, c)
+                    }
+                }
+                hub(cL, angleL); hub(cR, angleR)
+                drawRect(identity.accent, Offset(X(34f), Y(62f)), androidx.compose.ui.geometry.Size(X(244f), Y(98f)), style = Stroke(2f))
+                drawRect(identity.labelBg, Offset(X(74f), Y(166f)), androidx.compose.ui.geometry.Size(X(164f), Y(18f)))
+                val tape = Color(0xFF5A3D24)
+                drawLine(tape, Offset(X(102f), Y(111f) + rL), Offset(X(58f), Y(188f)), 3f)
+                drawLine(tape, Offset(X(58f), Y(188f)), Offset(X(254f), Y(188f)), 3f)
+                drawLine(tape, Offset(X(254f), Y(188f)), Offset(X(210f), Y(111f) + rR), 3f)
+                drawRect(Color(0xFF08040F), Offset(X(134f), Y(183f)), androidx.compose.ui.geometry.Size(X(44f), Y(9f)))
+                drawCircle(Color(0xFFE8E6FF), 8f * sx, Offset(X(58f), Y(188f)))
+                drawCircle(Color(0xFFE8E6FF), 8f * sx, Offset(X(254f), Y(188f)))
+                listOf(Offset(X(22f), Y(50f)), Offset(X(290f), Y(50f)), Offset(X(22f), Y(194f)), Offset(X(290f), Y(194f))).forEach { c ->
+                    drawCircle(Color(0xFF0B0218), 4f * sx, c)
+                    drawLine(identity.accent, Offset(c.x - 3f * sx, c.y), Offset(c.x + 3f * sx, c.y), 1f)
+                    drawLine(identity.accent, Offset(c.x, c.y - 3f * sy), Offset(c.x, c.y + 3f * sy), 1f)
+                }
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        // Marca/tipo/serie sobre fondo de la carcasa.
+        Box(Modifier.widthIn(max = 520.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.fillMaxWidth()
+                    .background(identity.shell)
+                    .border(2.dp, identity.accent)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "PIXEL TAPE", color = identity.brandText,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = if (identity.bold) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = 12.sp, maxLines = 1
+                    )
+                    Text(
+                        identity.typeLabel, color = identity.onShellText,
+                        fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1
+                    )
+                    Text(
+                        "No " + identity.serial, color = identity.onShellText,
+                        fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Box(Modifier.widthIn(max = 520.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.background(identity.labelBg).padding(horizontal = 10.dp, vertical = 3.dp)) {
+                Text(
+                    albumKey.take(42), color = identity.labelText,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = if (identity.bold) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(title.take(34), color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+    }
+}
+
+fun decodeBitmap(bytes: ByteArray, maxSize: Int = 1024): ImageBitmap? {
+    if (bytes.isEmpty()) return null
+    return try {
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var sample = 1
+        while (opts.outWidth / sample > maxSize || opts.outHeight / sample > maxSize) sample *= 2
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: return null
+        bmp.asImageBitmap()
+    } catch (_: Exception) { null }
+}
+
+@Composable
+fun CoverImage(bitmap: ImageBitmap?, contentDescription: String?, modifier: Modifier = Modifier) {
+    if (bitmap == null) return
+    Image(
+        bitmap = bitmap,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+    )
+}
+
+/** Botón pixel con pulsación (escala) al tocar. */
+@Composable
+fun PixelButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = PixelCyan, enabled: Boolean = true, fontSize: Int = 12) {
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (pressed) 0.94f else 1f, tween(90), label = "btnscale")
+    Button(
+        onClick = { pressed = false; onClick() },
+        enabled = enabled,
+        modifier = modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.Black, disabledContainerColor = Color(0xFF3A2780))
+    ) {
+        Text(text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = fontSize.sp)
+    }
+}

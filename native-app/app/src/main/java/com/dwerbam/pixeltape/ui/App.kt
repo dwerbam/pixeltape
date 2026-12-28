@@ -1,0 +1,1656 @@
+package com.dwerbam.pixeltape.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.documentfile.provider.DocumentFile
+import com.dwerbam.pixeltape.MainActivity
+import com.dwerbam.pixeltape.data.*
+import com.dwerbam.pixeltape.download.DownloadManager
+import com.dwerbam.pixeltape.net.WebDavClient
+import com.dwerbam.pixeltape.player.PlaybackService
+import com.dwerbam.pixeltape.player.PlayerState
+import kotlinx.coroutines.*
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import java.io.File
+import java.util.UUID
+
+enum class Tab { PLAY, EXPLORE, LOCAL, SETTINGS }
+
+class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
+    val config = ConfigStore.get(context)
+    val webdav = WebDavClient(
+        pinsProvider = { config.certPins },
+        pinConsumer = { h, s -> config.certPins = config.certPins + (h to s) }
+    )
+    val downloads = DownloadManager(context, config, webdav)
+    private val appCtx = context.applicationContext
+
+    var tab by mutableStateOf(Tab.PLAY)
+    var entries by mutableStateOf<List<RemoteEntry>>(emptyList())
+    var browsingPath by mutableStateOf("/")
+    var statusMsg by mutableStateOf("")
+    var isLoading by mutableStateOf(false)
+    var certChallenge by mutableStateOf<com.dwerbam.pixeltape.net.CertChallengeException?>(null)
+    var certRetry: (suspend () -> Unit)? = null
+    var tracks by mutableStateOf<List<LocalTrackEntity>>(emptyList())
+    var jobs by mutableStateOf<List<DlJobEntity>>(emptyList())
+    var items by mutableStateOf<List<DlItemEntity>>(emptyList())
+    var localPath by mutableStateOf("/")
+    var localFilter by mutableStateOf("")
+    var exploreSearchOpen by mutableStateOf(false)
+    var localSearchOpen by mutableStateOf(false)
+    var filter by mutableStateOf("")
+    var lang by mutableStateOf(AppLang.EN)
+    val strings: Strings get() = Strings(lang)
+    var shuffle by mutableStateOf(false)
+    var repeat by mutableStateOf(0) // 0 off, 1 all, 2 one
+    var queueEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
+    var queueIndex by mutableStateOf(-1)
+    var localQueueEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
+    var localIndex by mutableStateOf(-1)
+    var playbackSource by mutableStateOf("remote")
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    var controller by mutableStateOf<androidx.media3.session.MediaController?>(null)
+
+    init {
+        scope.launch {
+            config.load()
+            lang = AppLang.fromCode(config.languageCode)
+            config.dao.observeTracks().collect { tracks = it }
+        }
+        scope.launch {
+            config.dao.observeJobs().collect { jobs = it }
+        }
+        scope.launch {
+            config.dao.observeItems().collect { items = it }
+        }
+        scope.launch {
+            downloads.resumeInterruptedOnBoot()
+        }
+        scope.launch { connectController() }
+        ioScope.launch {
+            if (config.configuredSources().isNotEmpty()) navigate(config.currentPath.value)
+        }
+    }
+
+    private suspend fun connectController() {
+        repeat(20) { attempt ->
+            try {
+                val token = androidx.media3.session.SessionToken(appCtx, android.content.ComponentName(appCtx, PlaybackService::class.java))
+                val future = androidx.media3.session.MediaController.Builder(appCtx, token).buildAsync()
+                val c = kotlinx.coroutines.suspendCancellableCoroutine<androidx.media3.session.MediaController> { cont ->
+                    future.addListener({
+                        if (cont.isActive) {
+                            runCatching { com.google.common.util.concurrent.Futures.getDone(future) }
+                                .onSuccess { cont.resume(it) }
+                                .onFailure { cont.resumeWithException(it) }
+                        }
+                    }, java.util.concurrent.Executors.newSingleThreadExecutor())
+                    cont.invokeOnCancellation { future.cancel(true) }
+                }
+                controller = c
+                c.addListener(object : androidx.media3.common.Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) { syncPlayState() }
+                    override fun onPlaybackStateChanged(state: Int) { syncPlayState() }
+                    override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) { syncPlayState() }
+                })
+                val pending = pendingPlay
+                if (pending != null) {
+                    pendingPlay = null
+                    when (pending) {
+                        is PendingPlay.Remote -> playQueueAt(pending.index)
+                        is PendingPlay.Local -> playCurrentLocal()
+                        is PendingPlay.Items -> {
+                            c.setMediaItems(pending.items, pending.index, 0L)
+                            c.prepare(); c.play()
+                        }
+                    }
+                }
+                return
+            } catch (e: Exception) {
+                android.util.Log.w("PixelTape", "connectController intento $attempt", e)
+                delay(400)
+            }
+        }
+    }
+
+    private sealed class PendingPlay {
+        data class Remote(val index: Int) : PendingPlay()
+        object Local : PendingPlay()
+        data class Items(val items: List<androidx.media3.common.MediaItem>, val index: Int) : PendingPlay()
+    }
+    @Volatile private var pendingPlay: PendingPlay? = null
+
+    fun syncPlayState() {
+        val c = controller ?: return
+        PlayerState.publish(c, PlayerState._state.value.title, PlayerState._state.value.subtitle)
+    }
+
+    fun setStatus(msg: String) { statusMsg = msg }
+
+    suspend fun listAll(path: String): List<RemoteEntry> {
+        val srcs = config.configuredSources()
+        if (srcs.isEmpty()) throw IllegalStateException(strings.s_noSourcesAdd)
+        val out = mutableListOf<RemoteEntry>()
+        val failures = mutableListOf<String>()
+        for (src in srcs) {
+            try {
+                val entries = listSource(src, path)
+                out += entries.map { it.copy(sourceId = src.id, sourceName = src.label()) }
+            } catch (e: com.dwerbam.pixeltape.net.CertChallengeException) {
+                certChallenge = e
+                throw e
+            } catch (e: Exception) {
+                val detail = listOfNotNull(
+                    e.javaClass.simpleName,
+                    e.message,
+                    e.cause?.let { it.javaClass.simpleName + ": " + (it.message ?: "") }
+                ).joinToString(" · ").ifBlank { "error" }
+                failures += (src.label() + ": " + detail)
+                android.util.Log.w("PixelTape", "listSource ${src.label()} falló", e)
+            }
+        }
+        if (out.isEmpty() && failures.isNotEmpty()) throw IllegalStateException(failures.joinToString("; "))
+        out.sortWith(compareBy({ !it.isDir }, { it.name.lowercase() }, { it.sourceName.lowercase() }))
+        return out
+    }
+
+    suspend fun listSource(src: Source, virtualPath: String): List<RemoteEntry> {
+        return when (src.protocol) {
+            Protocol.WEBDAV -> {
+                val base = normalizeRemote(src.remotePath)
+                val full = joinRemote(base, virtualPath)
+                var list = webdav.list(src, full)
+                list.map { e ->
+                    var rp = e.remotePath
+                    if (base != "/" && rp.startsWith(base)) rp = rp.removePrefix(base).ifBlank { "/" }
+                    e.copy(remotePath = rp, fullPath = e.fullPath)
+                }
+            }
+            Protocol.SFTP -> {
+                val client = com.dwerbam.pixeltape.sftp.SftpClient(src)
+                val entries = client.list(virtualPath)
+                entries.map { it.copy(sourceId = src.id, sourceName = src.label()) }
+            }
+        }
+    }
+
+    fun normalizeRemote(p: String): String {
+        if (p.isBlank()) return "/"
+        var out = p.replace('\\', '/')
+        if (!out.startsWith("/")) out = "/$out"
+        if (out.length > 1 && out.endsWith("/")) out = out.dropLast(1)
+        return out
+    }
+    fun joinRemote(base: String, rel: String): String {
+        val b = if (base == "/") "" else base.trimEnd('/')
+        val r = rel.trimStart('/')
+        return if (r.isEmpty()) b.ifBlank { "/" } else "$b/$r"
+    }
+
+    suspend fun navigate(path: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        browsingPath = normalizeRemote(path)
+        config.setCurrentPath(browsingPath)
+        isLoading = true
+        setStatus("${strings.s_loading} $browsingPath…")
+        try {
+            entries = listAll(browsingPath)
+            setStatus("")
+        } catch (e: com.dwerbam.pixeltape.net.CertChallengeException) {
+            // Certificado no confiable: mostrar pinning.
+            certChallenge = e
+            setStatus("")
+        } catch (e: Exception) {
+            setStatus("⚠ ${e.message}")
+            entries = emptyList()
+        } finally { isLoading = false }
+    }
+
+    fun acceptCertRetry() {
+        val ch = certChallenge ?: return
+        config.certPins = config.certPins + (ch.host.lowercase() to ch.sha256.lowercase())
+        certChallenge = null
+        scope.launch { navigate(browsingPath) }
+    }
+
+    fun playRemote(entry: RemoteEntry) {
+        // Si ya está guardada y hay fichero local/SAF, reproducir desde
+        // LOCAL (sin red). Si no, streaming remoto de la carpeta actual.
+        val local = tracks.firstOrNull { it.id == localIdForEntry(entry) }
+        if (local != null && downloads.resolveTrackFile(local) != null) {
+            playLocalTrack(local)
+            return
+        }
+        if (local != null && local.storage == "fs" && resolveSafUri(local) != null) {
+            playLocalTrack(local)
+            return
+        }
+        val list = entries.filter { it.isPlayable() }
+        queueEntries = list
+        queueIndex = list.indexOfFirst { it.sourceId == entry.sourceId && it.remotePath == entry.remotePath }.let { if (it < 0) 0 else it }
+        if (queueEntries.isEmpty()) queueEntries = listOf(entry)
+        playbackSource = "remote"
+        playQueueAt(queueIndex)
+        tab = Tab.PLAY
+    }
+
+    fun playQueueAt(idx: Int) {
+        val e = queueEntries.getOrNull(idx) ?: return
+        queueIndex = idx
+        val c = controller
+        if (c == null) {
+            pendingPlay = PendingPlay.Remote(idx)
+            PlayerState._state.value = PlayerState._state.value.copy(title = e.name, subtitle = e.remotePath)
+            setStatus(strings.s_connectingPlayer)
+            scope.launch { connectController() }
+            return
+        }
+        val src = config.sourceById(e.sourceId) ?: config.activeSource() ?: return
+        fun itemFor(q: RemoteEntry): androidx.media3.common.MediaItem {
+            val localTrack = tracks.firstOrNull { it.id == localIdForEntry(q) }
+            val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
+            val qSrc = config.sourceById(q.sourceId) ?: src
+            val base = PlaybackService.mediaItemFor(q, qSrc, webdav, localFile)
+            if (localFile != null) return base
+            val safUri = localTrack?.let { resolveSafUri(it) } ?: return base
+            return base.buildUpon().setUri(safUri.toString()).build()
+        }
+        val item = itemFor(e)
+        val items = queueEntries.map { q -> itemFor(q) }
+        c.setMediaItems(items, idx, 0L)
+        c.prepare(); c.play()
+        PlayerState._state.value = PlayerState._state.value.copy(title = e.name, subtitle = e.remotePath)
+    }
+
+    fun playLocalTrack(t: LocalTrackEntity) {
+        if (t.ext.lowercase() in PLAYLIST_EXTS) { scope.launch { playPlaylistLocal(t) }; return }
+        val folder = trackFolder(t)
+        val list = tracks.filter { trackFolder(it) == folder }
+            .sortedBy { it.remotePath.lowercase() }
+        val idx = list.indexOfFirst { it.id == t.id }
+        playLocalList(list, if (idx < 0) 0 else idx)
+    }
+
+    fun playLocalList(list: List<LocalTrackEntity>, start: Int) {
+        // Cola solo-audio (sin .m3u), en orden de ruta.
+        val audio = list.filter { it.ext.lowercase() !in PLAYLIST_EXTS }
+            .sortedBy { it.remotePath.lowercase() }
+        if (audio.isEmpty()) { setStatus(strings.s_folderNoAudio); return }
+        localQueueEntries = audio.map { RemoteEntry(it.name, it.remotePath, it.remotePath, false, it.size, it.ext, it.sourceId, it.sourceName) }
+        val startTrack = list.getOrNull(start)
+        localIndex = if (startTrack != null && startTrack.ext.lowercase() !in PLAYLIST_EXTS) {
+            audio.indexOfFirst { it.id == startTrack.id }.let { if (it < 0) 0 else it }
+        } else 0
+        playbackSource = "local"
+        playCurrentLocal()
+        tab = Tab.PLAY
+    }
+
+    fun playCurrentLocal() {
+        val t = tracks.firstOrNull { it.id == localQueueEntries.getOrNull(localIndex)?.let { e -> localIdForEntry(e) } }
+            ?: tracks.getOrNull(localIndex) ?: return
+        val c = controller
+        if (c == null) {
+            pendingPlay = PendingPlay.Local
+            PlayerState._state.value = PlayerState._state.value.copy(title = t.name, subtitle = "💾 " + t.remotePath)
+            setStatus(strings.s_connectingPlayer)
+            scope.launch { connectController() }
+            return
+        }
+        val file = downloads.resolveTrackFile(t)
+        val entry = RemoteEntry(t.name, t.remotePath, t.remotePath, false, t.size, t.ext, t.sourceId, t.sourceName)
+        val src = config.sourceById(t.sourceId) ?: config.activeSource() ?: return
+        val item = if (file != null) {
+            androidx.media3.common.MediaItem.Builder().setUri(Uri.fromFile(file).toString())
+                .setMediaId(t.id)
+                .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(t.name).setSubtitle(t.remotePath).build())
+                .build()
+        } else {
+            // SAF: content URI si storage=fs.
+            val uri = resolveSafUri(t)
+            if (uri != null) {
+                androidx.media3.common.MediaItem.Builder().setUri(uri.toString()).setMediaId(t.id)
+                    .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(t.name).setSubtitle(t.remotePath).build())
+                    .build()
+            } else {
+                PlaybackService.mediaItemFor(entry, src, webdav)
+            }
+        }
+        c.setMediaItem(item)
+        c.prepare(); c.play()
+        PlayerState._state.value = PlayerState._state.value.copy(title = t.name, subtitle = "💾 " + t.remotePath)
+    }
+
+    private fun resolveSafUri(t: LocalTrackEntity): Uri? {
+        if (t.storage != "fs" || t.treeUri.isBlank()) return null
+        return try {
+            val root = DocumentFile.fromTreeUri(appCtx, Uri.parse(t.treeUri)) ?: return null
+            var dir: DocumentFile = root
+            val segs = t.remotePath.split("/").filter { it.isNotEmpty() }
+            for (seg in segs.dropLast(1)) {
+                dir = dir.findFile(seg) ?: return null
+            }
+            dir.findFile(segs.lastOrNull() ?: return null)?.uri
+        } catch (e: Exception) { null }
+    }
+
+    fun trackFolder(t: LocalTrackEntity): String {
+        val p = (t.remotePath.ifBlank { "/" }).split("/").dropLast(1).filter { it.isNotEmpty() }
+        return "/" + p.joinToString("/")
+    }
+
+    suspend fun playPlaylist(entry: RemoteEntry) {
+        val text = fetchPlaylistText(entry)
+        val src = config.sourceById(entry.sourceId) ?: config.activeSource() ?: return
+        val tracksResolved = resolvePlaylist(entry, text,
+            byRemotePath = { rp -> entries.firstOrNull { it.sourceId == src.id && it.remotePath == rp } },
+            localByRemotePath = { rp ->
+                tracks.firstOrNull { it.remotePath == rp }?.let { RemoteEntry(it.name, it.remotePath, it.remotePath, false, it.size, it.ext, it.sourceId, it.sourceName) }
+            },
+            buildSynthetic = { rp, title ->
+                val full = joinRemote(normalizeRemote(src.remotePath), rp.trimStart('/'))
+                RemoteEntry(title ?: rp.substringAfterLast('/'), rp, full, false, null, extOf(rp), src.id, src.label())
+            }
+        ).filter { it.isPlayable() }
+        if (tracksResolved.isEmpty()) { setStatus(strings.s_playlistNoSongs); return }
+        queueEntries = tracksResolved
+        queueIndex = 0
+        playbackSource = "remote"
+        val items = tracksResolved.map { PlaybackService.mediaItemFor(it, config.sourceById(it.sourceId) ?: src, webdav) }
+        val c = controller
+        if (c == null) {
+            pendingPlay = PendingPlay.Items(items, 0)
+            PlayerState._state.value = PlayerState._state.value.copy(title = tracksResolved[0].name, subtitle = tracksResolved[0].remotePath)
+            setStatus(strings.s_connectingPlayer)
+            scope.launch { connectController() }
+            tab = Tab.PLAY
+            return
+        }
+        c.setMediaItems(items, 0, 0L); c.prepare(); c.play()
+        PlayerState._state.value = PlayerState._state.value.copy(title = tracksResolved[0].name, subtitle = tracksResolved[0].remotePath)
+        tab = Tab.PLAY
+    }
+
+    suspend fun playPlaylistLocal(t: LocalTrackEntity) {
+        val file = downloads.resolveTrackFile(t) ?: throw IllegalStateException("Sin fichero local para la lista")
+        val text = file.readText()
+        val entry = RemoteEntry(t.name, t.remotePath, t.remotePath, false, t.size, t.ext, t.sourceId, t.sourceName)
+        val src = config.sourceById(t.sourceId)
+        val resolved = resolvePlaylist(entry, text,
+            byRemotePath = { null },
+            localByRemotePath = { rp ->
+                tracks.firstOrNull { it.remotePath == rp }?.let { RemoteEntry(it.name, it.remotePath, it.remotePath, false, it.size, it.ext, it.sourceId, it.sourceName) }
+            },
+            buildSynthetic = { rp, title ->
+                if (src != null) RemoteEntry(title ?: rp.substringAfterLast('/'), rp, rp, false, null, extOf(rp), src.id, src.label()) else null
+            }
+        )
+        val locals = resolved.filter { r -> tracks.any { it.remotePath == r.remotePath } }
+        if (locals.isNotEmpty()) {
+            playLocalList(locals.mapNotNull { r -> tracks.firstOrNull { it.remotePath == r.remotePath } }, 0)
+        } else if (resolved.isNotEmpty() && src != null) {
+            queueEntries = resolved; queueIndex = 0; playbackSource = "remote"
+            val items = resolved.map { PlaybackService.mediaItemFor(it, src, webdav) }
+            val c = controller
+            if (c != null) c.apply { setMediaItems(items, 0, 0L); prepare(); play() }
+            else {
+                pendingPlay = PendingPlay.Items(items, 0)
+                setStatus(strings.s_connectingPlayer)
+                scope.launch { connectController() }
+            }
+            tab = Tab.PLAY
+        }
+    }
+
+    private suspend fun fetchPlaylistText(entry: RemoteEntry): String {
+        val src = config.sourceById(entry.sourceId) ?: config.activeSource()
+            ?: throw IllegalStateException("Sin fuente")
+        return when (src.protocol) {
+            Protocol.WEBDAV -> {
+                val tmp = File(appCtx.cacheDir, "pl-" + UUID.randomUUID().toString().take(6) + ".m3u")
+                webdav.downloadToFile(src, entry.fullPath.ifBlank { entry.remotePath }, tmp)
+                tmp.readText().also { tmp.delete() }
+            }
+            Protocol.SFTP -> com.dwerbam.pixeltape.sftp.SftpClient(src).readText(entry.remotePath)
+        }
+    }
+
+    fun localIdForEntry(e: RemoteEntry): String {
+        val src = config.sourceById(e.sourceId) ?: config.activeSource()
+        val base = src?.id ?: ""
+        val id = "$base|${e.remotePath}"
+        if (tracks.any { it.id == id }) return id
+        val legacy = (if (src != null && src.protocol == Protocol.SFTP) src.bridgeUrl else src?.url ?: "") + "|" + e.remotePath
+        return if (tracks.any { it.id == legacy }) legacy else id
+    }
+
+    fun openEntry(e: RemoteEntry) {
+        if (e.isDir) scope.launch { navigate(e.remotePath) }
+        else if (e.isImage()) scope.launch { openCover(e) }
+        else if (e.isPlaylist()) scope.launch { runCatching { playPlaylist(e) }.onFailure { setStatus("⚠ " + it.message) } }
+        else if (e.isAudio()) playRemote(e)
+        else setStatus(strings.s_unsupportedFormatPrefix + e.ext)
+    }
+
+    var coverViewer by mutableStateOf<RemoteEntry?>(null)
+    var coverBitmap by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    var coverLoading by mutableStateOf(false)
+
+    fun openCover(e: RemoteEntry) {
+        coverViewer = e
+        scopeLaunch {
+            coverLoading = true
+            try {
+                val bytes = fetchEntryBytes(e)
+                coverBitmap = decodeBitmap(bytes, 1400)
+                if (coverBitmap == null) setStatus("⚠ " + e.name)
+            } catch (ex: Exception) {
+                setStatus("⚠ " + (ex.message ?: e.name))
+            } finally { coverLoading = false }
+        }
+    }
+
+    fun closeCover() {
+        coverViewer = null
+        coverBitmap = null
+    }
+
+    fun coverViewerEntryAtTop(): RemoteEntry? {
+        if (browsingPath.isBlank() || browsingPath == "/") return null
+        val imgs = entries.filter { it.isImage() }
+        if (imgs.isEmpty()) return null
+        fun rank(e: RemoteEntry): Int {
+            val n = e.name.lowercase()
+            return when {
+                n == "folder.${e.ext}" || n == "cover.${e.ext}" || n == "front.${e.ext}" -> 0
+                n.startsWith("folder.") || n.startsWith("cover.") || n.startsWith("front.") -> 1
+                else -> 2
+            }
+        }
+        return imgs.minByOrNull { rank(it) }
+    }
+
+    var exploreTopCover by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    var exploreTopCoverKey by mutableStateOf("")
+
+    fun loadExploreTopCover() {
+        val entry = coverViewerEntryAtTop() ?: run {
+            exploreTopCover = null; exploreTopCoverKey = ""; return
+        }
+        val key = entry.sourceId + "|" + entry.remotePath
+        if (key == exploreTopCoverKey && exploreTopCover != null) return
+        exploreTopCoverKey = key
+        scopeLaunch {
+            runCatching { decodeBitmap(fetchEntryBytes(entry), 900) }
+                .onSuccess { bmp -> if (exploreTopCoverKey == key) exploreTopCover = bmp }
+                .onFailure { if (exploreTopCoverKey == key) exploreTopCover = null }
+        }
+    }
+
+    suspend fun fetchCoverBytesForPlay(entry: RemoteEntry): ByteArray = fetchEntryBytes(entry)
+
+    private suspend fun fetchEntryBytes(entry: RemoteEntry): ByteArray = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val local = tracks.firstOrNull { it.id == localIdForEntry(entry) }
+        if (local != null) {
+            val f = downloads.resolveTrackFile(local)
+            if (f != null) return@withContext f.readBytes()
+            val saf = resolveSafUri(local)
+            if (saf != null) {
+                appCtx.contentResolver.openInputStream(saf)?.use { return@withContext it.readBytes() }
+            }
+        }
+        val src = config.sourceById(entry.sourceId) ?: config.activeSource()
+            ?: throw IllegalStateException(strings.s_noSources)
+        when (src.protocol) {
+            Protocol.WEBDAV -> {
+                val tmp = File(appCtx.cacheDir, "cover-" + kotlin.random.Random.nextInt(1_000_000) + "." + entry.ext.ifBlank { "jpg" })
+                try {
+                    webdav.downloadToFile(src, entry.fullPath.ifBlank { entry.remotePath }, tmp)
+                    tmp.readBytes()
+                } finally { runCatching { tmp.delete() } }
+            }
+            Protocol.SFTP -> com.dwerbam.pixeltape.sftp.SftpClient(src).readBytes(entry.remotePath)
+        }
+    }
+
+    fun coverEntryFor(path: String, sourceId: String?): RemoteEntry? {
+        val clean = (path.removePrefix("💾 ").trim())
+        if (clean.isBlank() || clean == strings.s_noCassette) return null
+        val folder = clean.substringBeforeLast('/', "")
+        val parent = folder.substringBeforeLast('/', "")
+        val stem = clean.substringAfterLast('/').substringBeforeLast('.', "")
+        fun matchesFolder(e: RemoteEntry, dir: String): Boolean =
+            dir.isBlank() || e.remotePath.substringBeforeLast('/') == dir
+        fun isCoverName(e: RemoteEntry): Boolean {
+            val n = e.name.lowercase()
+            return n == "folder.${e.ext}" || n == "cover.${e.ext}" || n == "front.${e.ext}" ||
+                n.substringBeforeLast('.') == stem.lowercase()
+        }
+        val scoped = entries.filter { e ->
+            e.isImage() && (sourceId == null || e.sourceId == sourceId)
+        }
+        return scoped.firstOrNull { e -> matchesFolder(e, folder) && isCoverName(e) }
+            ?: scoped.firstOrNull { e -> matchesFolder(e, folder) }
+            ?: scoped.firstOrNull { e -> matchesFolder(e, parent) && isCoverName(e) }
+            ?: scoped.firstOrNull { e -> matchesFolder(e, parent) }
+            ?: run {
+                // Portada conocida por ruta en LOCAL (sin estar en la lista actual).
+                val localCover = tracks.firstOrNull { t ->
+                    t.ext.lowercase() in IMAGE_EXTS &&
+                        (t.remotePath.substringBeforeLast('/') == folder ||
+                            t.remotePath.substringBeforeLast('/') == parent)
+                } ?: return null
+                RemoteEntry(localCover.name, localCover.remotePath, localCover.remotePath, false, localCover.size, localCover.ext, localCover.sourceId, localCover.sourceName)
+            }
+    }
+
+    suspend fun findCoverEntryForPlay(path: String): RemoteEntry? = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        coverEntryFor(path, null)?.let { return@withContext it }
+        val clean = path.removePrefix("💾 ").trim()
+        if (clean.isBlank() || clean == strings.s_noCassette) return@withContext null
+        val folder = clean.substringBeforeLast('/', "")
+        val parent = folder.substringBeforeLast('/', "")
+        val grandparent = parent.substringBeforeLast('/', "")
+        if (folder.isBlank()) return@withContext null
+        // Fuente dueña de la pista si está en la cola actual; si no, la activa.
+        val queueEntry = (queueEntries + localQueueEntries).firstOrNull { it.remotePath == clean }
+        val src = queueEntry?.let { config.sourceById(it.sourceId) } ?: config.activeSource() ?: return@withContext null
+        for (dir in listOf(folder, parent, grandparent)) {
+            if (dir.isBlank()) continue
+            val listed = runCatching { listSource(src, dir) }.getOrNull() ?: continue
+            listed.firstOrNull { it.isImage() }?.let { img ->
+                return@withContext img.copy(sourceId = src.id, sourceName = src.label())
+            }
+        }
+        return@withContext null
+    }
+
+    fun togglePlayPause() {
+        val c = controller ?: return
+        if (c.isPlaying) c.pause() else c.play()
+        syncPlayState()
+    }
+    fun nextTrack(manual: Boolean = true) {
+        val c = controller ?: return
+        if (playbackSource == "local") {
+            if (localQueueEntries.isNotEmpty()) {
+                localIndex = if (shuffle && localQueueEntries.size > 1) {
+                    var n = localIndex; while (n == localIndex) n = (localQueueEntries.indices).random(); n
+                } else {
+                    val n = localIndex + 1
+                    if (n >= localQueueEntries.size) { if (repeat == 1 || manual) 0 else { c.pause(); return } } else n
+                }
+                playCurrentLocal()
+            }
+        } else {
+            if (c.hasNextMediaItem()) c.seekToNextMediaItem() else if (repeat == 1 || manual) c.seekTo(c.currentMediaItemIndex, 0)
+        }
+        syncPlayState()
+    }
+    fun prevTrack() {
+        val c = controller ?: return
+        if (playbackSource == "local" && localQueueEntries.isNotEmpty()) {
+            localIndex = if (localIndex - 1 < 0) localQueueEntries.lastIndex else localIndex - 1
+            playCurrentLocal()
+        } else if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem()
+        syncPlayState()
+    }
+    fun seekTo(frac: Float) {
+        val c = controller ?: return
+        val d = c.duration
+        if (d > 0) c.seekTo((frac * d).toLong())
+    }
+
+    fun enqueueTrack(e: RemoteEntry) {
+        scope.launch {
+            runCatching { downloads.enqueueEntry(e) }
+                .onSuccess { job -> if (job == null) setStatus(strings.s_alreadyQueued) }
+                .onFailure { setStatus("⚠ " + it.message) }
+        }
+    }
+    fun enqueueFolder(e: RemoteEntry) {
+        // IO: el listado WebDAV no puede correr en Main.
+        ioScope.launch {
+            runCatching { downloads.enqueueFolder(e) { src, p -> listSource(src, p) } }
+                .onFailure {
+                    android.util.Log.w("PixelTapeDl", "enqueueFolder ${e.name} falló", it)
+                    scope.launch { setStatus("⚠ " + (it.message ?: strings.s_folderDownloadFailed)) }
+                }
+                .onSuccess { added ->
+                    scope.launch {
+                        setStatus(if (added) strings.s_albumQueuedPrefix + e.name else strings.s_alreadyQueued)
+                    }
+                }
+        }
+    }
+
+    fun pendingCount(): Int {
+        val liveJobs = jobs.filter { it.status == "queued" || it.status == "running" || it.status == "paused" }.map { it.id }.toSet()
+        return items.count { it.jobId in liveJobs && (it.status == "queued" || it.status == "running") }
+    }
+}
+
+@Composable
+fun PixelTapeApp(vm: AppViewModel) {
+    val context = LocalContext.current
+    var showCertDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.certChallenge) { showCertDialog = vm.certChallenge != null }
+
+    if (showCertDialog && vm.certChallenge != null) {
+        val ch = vm.certChallenge!!
+        AlertDialog(
+            onDismissRequest = { vm.certChallenge = null; showCertDialog = false },
+            title = { Text(vm.strings.s_certTitle, fontFamily = FontFamily.Monospace, color = PixelYellow) },
+            text = {
+                Text(
+                    "${vm.strings.s_host}: ${ch.host}\n${vm.strings.s_subject}: ${ch.subject}\n${vm.strings.s_issuer}: ${ch.issuer}\n${vm.strings.s_expires}: ${java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", langLocale(vm.lang)).format(java.util.Date(ch.notAfterMillis))}\nSHA-256: ${ch.sha256.take(16)}…${ch.sha256.takeLast(8)}\n\n${vm.strings.s_certBody}",
+                    fontFamily = FontFamily.Monospace, fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.acceptCertRetry(); showCertDialog = false }) { Text(vm.strings.s_trust, color = PixelGreen, fontFamily = FontFamily.Monospace) }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.certChallenge = null; showCertDialog = false }) { Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace) }
+            },
+            containerColor = PixelPanel
+        )
+    }
+
+    vm.coverViewer?.let { cover ->
+        AlertDialog(
+            onDismissRequest = { vm.closeCover() },
+            containerColor = PixelPanel,
+            title = {
+                Text(
+                    cover.name,
+                    color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (vm.coverLoading) {
+                        CircularProgressIndicator(color = PixelCyan, modifier = Modifier.size(36.dp))
+                    } else if (vm.coverBitmap != null) {
+                        CoverImage(
+                            bitmap = vm.coverBitmap,
+                            contentDescription = vm.strings.s_viewCover,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(1f).border(2.dp, PixelCyan)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        cover.remotePath,
+                        color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.closeCover() }) {
+                    Text(vm.strings.s_close, color = PixelCyan, fontFamily = FontFamily.Monospace)
+                }
+            }
+        )
+    }
+
+    Scaffold(
+        containerColor = PixelBg,
+        bottomBar = {
+            NavigationBar(containerColor = Color(0xFF12041F)) {
+                val pending = vm.pendingCount()
+                NavigationBarItem(
+                    selected = vm.tab == Tab.PLAY,
+                    onClick = { vm.tab = Tab.PLAY },
+                    icon = { Icon(Icons.Filled.PlayArrow, contentDescription = vm.strings.s_tabPlay) },
+                    label = { Text(vm.strings.s_tabPlay, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = PixelYellow, selectedTextColor = PixelYellow, indicatorColor = Color.Transparent)
+                )
+                NavigationBarItem(
+                    selected = vm.tab == Tab.EXPLORE,
+                    onClick = { vm.tab = Tab.EXPLORE },
+                    icon = { Icon(Icons.Filled.Folder, contentDescription = vm.strings.s_tabExplore) },
+                    label = { Text(vm.strings.s_tabExplore, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = Color.Transparent)
+                )
+                NavigationBarItem(
+                    selected = vm.tab == Tab.LOCAL,
+                    onClick = { vm.tab = Tab.LOCAL },
+                    icon = {
+                        BadgedBox(badge = {
+                            if (pending > 0) Badge(containerColor = PixelCyan) { Text("$pending", color = Color.Black) }
+                            else if (vm.tracks.isNotEmpty()) Badge(containerColor = PixelMagenta) { Text("${vm.tracks.size}", color = Color.White) }
+                        }) { Icon(Icons.Filled.Storage, contentDescription = vm.strings.s_tabLocal) }
+                    },
+                    label = { Text(vm.strings.s_tabLocal, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = Color.Transparent)
+                )
+                NavigationBarItem(
+                    selected = vm.tab == Tab.SETTINGS,
+                    onClick = { vm.tab = Tab.SETTINGS },
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = vm.strings.s_tabSettings) },
+                    label = { Text(vm.strings.s_tabSettings, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = Color.Transparent)
+                )
+            }
+        }
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).background(PixelBg)) {
+            // Cabecera fija: título y acciones fuera del scroll.
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                Row(
+                    Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val (tabTitle, tabColor) = when (vm.tab) {
+                        Tab.PLAY -> vm.strings.s_appName to PixelYellow
+                        Tab.EXPLORE -> vm.strings.s_tabExplore to PixelCyan
+                        Tab.LOCAL -> vm.strings.s_tabLocal to PixelCyan
+                        Tab.SETTINGS -> vm.strings.s_tabSettings to PixelYellow
+                    }
+                    Text(tabTitle, color = tabColor, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1)
+                    Spacer(Modifier.width(8.dp))
+                    if (vm.tab == Tab.LOCAL) {
+                        Text(
+                            vm.strings.fmtSongs(vm.tracks.size, fmtSize(vm.tracks.sumOf { it.size })),
+                            color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    when (vm.tab) {
+                        Tab.EXPLORE -> {
+                            if (vm.isLoading) CircularProgressIndicator(Modifier.size(16.dp), color = PixelYellow, strokeWidth = 2.dp)
+                            IconButton(
+                                onClick = { val up = vm.browsingPath.substringBeforeLast('/', "").ifBlank { "/" }; vm.scopeLaunch { vm.navigate(up) } },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Filled.ArrowUpward, contentDescription = vm.strings.s_up, tint = PixelCyan) }
+                            IconButton(
+                                onClick = { vm.scopeLaunch { vm.navigate(vm.browsingPath) } },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Filled.Refresh, contentDescription = vm.strings.s_refresh, tint = PixelCyan) }
+                            IconButton(
+                                onClick = {
+                                    if (vm.exploreSearchOpen) { vm.filter = ""; vm.exploreSearchOpen = false }
+                                    else vm.exploreSearchOpen = true
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    if (vm.exploreSearchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                                    contentDescription = if (vm.exploreSearchOpen) vm.strings.s_closeSearch else vm.strings.s_searchInExplore,
+                                    tint = if (vm.exploreSearchOpen || vm.filter.isNotBlank()) PixelYellow else PixelCyan
+                                )
+                            }
+                        }
+                        Tab.LOCAL -> {
+                            IconButton(
+                                onClick = {
+                                    if (vm.localSearchOpen) { vm.localFilter = ""; vm.localSearchOpen = false }
+                                    else vm.localSearchOpen = true
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    if (vm.localSearchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                                    contentDescription = if (vm.localSearchOpen) vm.strings.s_closeSearch else vm.strings.s_searchInLocal,
+                                    tint = if (vm.localSearchOpen || vm.localFilter.isNotBlank()) PixelYellow else PixelCyan
+                                )
+                            }
+                        }
+                        else -> {
+                            LedDot(on = true, size = 10.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(vm.strings.s_online, color = PixelGreen, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = Color(0xFF2B1260))
+            if (vm.statusMsg.isNotBlank()) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    Text(vm.statusMsg, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(max = ContentMaxWidth).padding(horizontal = 14.dp))
+                }
+            }
+            AnimatedContent(
+                targetState = vm.tab,
+                transitionSpec = {
+                    if (targetState == Tab.EXPLORE && initialState == Tab.SETTINGS) {
+                        (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 12 }) togetherWith
+                            (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -it / 12 })
+                    } else {
+                        (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 12 }) togetherWith
+                            (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -it / 12 })
+                    }
+                },
+                label = "tab"
+            ) { tab ->
+                when (tab) {
+                    Tab.PLAY -> PlayScreen(vm)
+                    Tab.EXPLORE -> ExploreScreen(vm)
+                    Tab.LOCAL -> LocalScreen(vm)
+                    Tab.SETTINGS -> SettingsScreen(vm)
+                }
+            }
+            val pending = vm.pendingCount()
+            val activeJob = vm.jobs.firstOrNull { it.status == "running" || it.status == "queued" }
+            AnimatedVisibility(
+                visible = pending > 0 && activeJob != null,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 }
+            ) {
+                if (activeJob != null) {
+                    val jobItems = vm.items.filter { it.jobId == activeJob.id }
+                    val done = jobItems.count { it.status == "done" }
+                    val active = jobItems.firstOrNull { it.status == "running" }
+                    val totB = jobItems.sumOf { it.size ?: 0L }
+                    val gotB = jobItems.sumOf { if (it.status == "done") (it.size ?: 0L) else it.received }
+                    val pct = if (totB > 0) (gotB * 100 / totB).toInt() else if (jobItems.isNotEmpty()) done * 100 / jobItems.size else 0
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                        PixelFrame(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth(), border = PixelCyan) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("⬇ $done/${jobItems.size} · ${active?.name ?: activeJob.label}", color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = { vm.scopeLaunch { vm.downloads.pauseJob(activeJob.id) } }) { Text("❚❚", color = PixelCyan) }
+                                TextButton(onClick = { vm.scopeLaunch { vm.downloads.cancelJob(activeJob.id) } }) { Text("✖", color = PixelMagenta) }
+                            }
+                            LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().height(10.dp), color = PixelMagenta, trackColor = Color(0xFF0A0518))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun AppViewModel.scopeLaunch(block: suspend () -> Unit) {
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch { block() }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlayScreen(vm: AppViewModel) {
+    val ps by PlayerState.state.collectAsState()
+    var sliderPos by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var playCover by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var playCoverKey by remember { mutableStateOf("") }
+    var playCoverEntry by remember { mutableStateOf<RemoteEntry?>(null) }
+    LaunchedEffect(ps.subtitle) {
+        val key = ps.subtitle
+        playCoverKey = key
+        playCover = null
+        playCoverEntry = null
+        if (key.isBlank() || key.contains(vm.strings.s_noCassette)) return@LaunchedEffect
+        val entry = vm.coverEntryFor(key, null) ?: vm.findCoverEntryForPlay(key) ?: return@LaunchedEffect
+        playCoverEntry = entry
+        runCatching {
+            val bytes = vm.fetchCoverBytesForPlay(entry)
+            if (playCoverKey == key) playCover = decodeBitmap(bytes, 512)
+        }
+    }
+    LaunchedEffect(ps.positionMs, ps.durationMs) {
+        if (!dragging && ps.durationMs > 0) sliderPos = ps.positionMs.toFloat() / ps.durationMs.toFloat()
+    }
+    CenteredColumn(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp)) {
+            PixelFrame(Modifier.fillMaxWidth()) {
+                if (playCover != null) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CoverImage(
+                            bitmap = playCover,
+                            contentDescription = vm.strings.s_viewCover,
+                            modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth(0.55f).aspectRatio(1f).border(2.dp, PixelCyan)
+                                .clickable { playCoverEntry?.let { vm.openCover(it) } }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                CassetteView(
+                    title = ps.title,
+                    playing = ps.isPlaying,
+                    progress = if (ps.durationMs > 0) ps.positionMs.toFloat() / ps.durationMs.toFloat() else 0.08f,
+                    albumKey = albumKeyOf(ps.subtitle, ps.title),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    LedDot(on = ps.isPlaying)
+                    Spacer(Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(vm.strings.s_nowPlaying, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Text(ps.title, color = PixelGreen, fontFamily = FontFamily.Monospace, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        if (ps.subtitle.isNotBlank()) Text(ps.subtitle, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+            }
+        Spacer(Modifier.height(10.dp))
+        PixelFrame(Modifier.fillMaxWidth(), border = PixelYellow) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                EqBars(
+                    ps.isPlaying,
+                    // Nivel real solo si Visualizer confirmó señal.
+                    realLevel = if (ps.visualizerReal) ps.audioLevel else null
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(fmtTime(ps.positionMs / 1000.0), color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 17.sp)
+                Text(fmtTime(ps.durationMs / 1000.0), color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 17.sp)
+            }
+            Slider(
+                value = sliderPos,
+                onValueChange = { sliderPos = it; dragging = true },
+                onValueChangeFinished = { vm.seekTo(sliderPos); dragging = false },
+                thumb = {
+                    Box(
+                        Modifier.size(18.dp).background(PixelMagenta)
+                            .border(2.dp, Color.Black)
+                    )
+                },
+                track = { state ->
+                    SliderDefaults.Track(
+                        sliderState = state,
+                        colors = SliderDefaults.colors(thumbColor = PixelMagenta, activeTrackColor = PixelCyan, inactiveTrackColor = Color(0xFF2B1260)),
+                        modifier = Modifier.height(10.dp)
+                    )
+                }
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                PixelButton("⏮", { vm.prevTrack() }, Modifier.padding(end = 10.dp).width(72.dp).height(54.dp), fontSize = 16)
+                PixelButton(if (ps.isPlaying) "❚❚" else "▶", { vm.togglePlayPause() }, Modifier.padding(end = 10.dp).width(84.dp).height(58.dp), color = PixelMagenta, fontSize = 18)
+                PixelButton("⏭", { vm.nextTrack(true) }, Modifier.width(72.dp).height(54.dp), fontSize = 16)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                PixelButton(
+                    vm.strings.s_shuffle + if (vm.shuffle) " ✓" else "",
+                    { vm.shuffle = !vm.shuffle },
+                    Modifier.weight(1f).padding(end = 4.dp),
+                    color = if (vm.shuffle) PixelYellow else PixelCyan
+                )
+                PixelButton(
+                    vm.strings.s_repeat + ": " + when (vm.repeat) { 1 -> vm.strings.s_repeatAll; 2 -> vm.strings.s_repeatOne; else -> vm.strings.s_repeatOff },
+                    { vm.repeat = (vm.repeat + 1) % 3; vm.controller?.repeatMode = when (vm.repeat) { 1 -> androidx.media3.common.Player.REPEAT_MODE_ALL; 2 -> androidx.media3.common.Player.REPEAT_MODE_ONE; else -> androidx.media3.common.Player.REPEAT_MODE_OFF } },
+                    Modifier.weight(1f).padding(start = 4.dp),
+                    color = if (vm.repeat != 0) PixelYellow else PixelCyan
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("VOL", color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                var vol by remember { mutableFloatStateOf(0.85f) }
+                Slider(
+                    value = vol,
+                    onValueChange = { vol = it; vm.controller?.volume = it },
+                    modifier = Modifier.weight(1f),
+                    thumb = {
+                        Box(
+                            Modifier.size(18.dp).background(PixelMagenta)
+                                .border(2.dp, Color.Black)
+                        )
+                    },
+                    track = { state ->
+                        SliderDefaults.Track(
+                            sliderState = state,
+                            colors = SliderDefaults.colors(thumbColor = PixelMagenta, activeTrackColor = PixelYellow, inactiveTrackColor = Color(0xFF2B1260)),
+                            modifier = Modifier.height(10.dp)
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExploreScreen(vm: AppViewModel) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(vm.exploreSearchOpen) {
+        if (vm.exploreSearchOpen) runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(vm.browsingPath, vm.entries) { vm.loadExploreTopCover() }
+    val topCoverEntry = vm.coverViewerEntryAtTop()
+    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+            val parts = vm.browsingPath.split("/").filter { it.isNotEmpty() }
+            var acc = ""
+            TextButton(onClick = { vm.scopeLaunch { vm.navigate("/") } }) { Text("⌂ /", color = PixelCyan, fontFamily = FontFamily.Monospace) }
+            for (p in parts) {
+                acc += "/$p"
+                val target = acc
+                Text("›", color = PixelMuted)
+                TextButton(onClick = { vm.scopeLaunch { vm.navigate(target) } }) { Text(p, color = PixelCyan, fontFamily = FontFamily.Monospace) }
+            }
+        }
+        AnimatedVisibility(
+            visible = vm.exploreSearchOpen,
+            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(120))
+        ) {
+            OutlinedTextField(
+                value = vm.filter,
+                onValueChange = { vm.filter = it },
+                placeholder = { Text(vm.strings.s_search, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 6.dp).focusRequester(focusRequester),
+                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                trailingIcon = if (vm.filter.isNotBlank()) {
+                    {
+                        IconButton(onClick = { vm.filter = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = vm.strings.s_clearSearch, tint = PixelCyan)
+                        }
+                    }
+                } else null
+            )
+        }
+        if (topCoverEntry != null && vm.exploreTopCover != null) {
+            Box(
+                Modifier.fillMaxWidth().clickable { vm.openCover(topCoverEntry) }.padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CoverImage(
+                    bitmap = vm.exploreTopCover,
+                    contentDescription = vm.strings.s_cover,
+                    modifier = Modifier.widthIn(max = 260.dp).fillMaxWidth(0.62f).aspectRatio(1f).border(2.dp, PixelCyan)
+                )
+            }
+        }
+        if (vm.entries.isEmpty() && !vm.isLoading) {
+            Text(
+                if (vm.config.configuredSources().isEmpty()) vm.strings.s_noSourcesAdd else vm.strings.s_empty,
+                color = PixelMuted, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(12.dp)
+            )
+        }
+        val filtered = vm.entries.filter { vm.filter.isBlank() || it.name.contains(vm.filter, true) || it.ext.contains(vm.filter.replace(".", ""), true) }
+        PullToRefreshBox(
+            isRefreshing = vm.isLoading,
+            onRefresh = { vm.scopeLaunch { vm.navigate(vm.browsingPath) } },
+            modifier = Modifier.weight(1f)
+        ) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(filtered, key = { it.sourceId + "|" + it.remotePath }) { e ->
+                val hasLocal = vm.tracks.any { it.id == vm.localIdForEntry(e) }
+                val inQueue = vm.items.any { it.localId == vm.localIdForEntry(e) && (it.status == "queued" || it.status == "running") }
+                val folderPrefix = if (e.remotePath.endsWith("/")) e.remotePath else e.remotePath.trimEnd('/') + "/"
+                val localInFolder = if (e.isDir) vm.tracks.count {
+                    it.sourceId == e.sourceId && (it.remotePath.startsWith(folderPrefix) || it.remotePath == e.remotePath)
+                } else 0
+                val folderSaved = e.isDir && localInFolder > 0
+                val stateSuffix = when {
+                    e.isImage() -> " · " + vm.strings.s_cover
+                    !e.isDir && hasLocal -> " · " + vm.strings.s_saved
+                    !e.isDir && inQueue -> " · " + vm.strings.s_inQueue
+                    folderSaved -> " · " + vm.strings.s_savedFolder
+                    else -> ""
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable { vm.openEntry(e) }.padding(vertical = 5.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val badgeText = if (e.isDir) "DIR" else e.ext.uppercase().ifBlank { "FILE" }
+                    val badgeColor = when {
+                        e.isDir -> PixelYellow
+                        e.isImage() -> Color(0xFFB388FF)
+                        e.isPlaylist() -> Color(0xFFFF9F1C)
+                        e.ext == "mp3" -> PixelCyan
+                        e.ext == "ogg" || e.ext == "opus" -> PixelMagenta
+                        else -> Color(0xFF7A68C9)
+                    }
+                    Box(Modifier.background(badgeColor).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                        Text(badgeText, color = Color.Black, fontFamily = FontFamily.Monospace, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            (if (e.isDir) "📁 " else if (e.isPlaylist()) "📋 " else if (e.isImage()) "🖼 " else "📀 ") + e.name,
+                            color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            (if (e.isDir) vm.strings.s_folder else e.remotePath + " · " + fmtSize(e.size)) + stateSuffix + (if (vm.config.configuredSources().size > 1) " · " + e.sourceName else ""),
+                            color = if (hasLocal || folderSaved) PixelGreen else PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (e.isDir) {
+                        IconButton(onClick = { vm.enqueueFolder(e) }, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                if (folderSaved) Icons.Filled.CheckCircle else Icons.Filled.Download,
+                                contentDescription = if (folderSaved) vm.strings.s_savedFolder else vm.strings.s_downloadAlbum,
+                                tint = if (folderSaved) PixelGreen else PixelCyan
+                            )
+                        }
+                    } else if (e.isPlayable()) {
+                        IconButton(onClick = { vm.enqueueTrack(e) }, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                if (hasLocal) Icons.Filled.CheckCircle
+                                else if (inQueue) Icons.Filled.HourglassEmpty
+                                else Icons.Filled.Download,
+                                contentDescription = if (hasLocal) vm.strings.s_saved else if (inQueue) vm.strings.s_inQueue else vm.strings.s_save,
+                                tint = if (hasLocal || inQueue) PixelGreen else PixelCyan
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = Color(0xFF2B1260))
+            }
+        }
+        }
+    }
+}
+
+@Composable
+fun LocalScreen(vm: AppViewModel) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(vm.localSearchOpen) {
+        if (vm.localSearchOpen) runCatching { focusRequester.requestFocus() }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp)) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
+        AnimatedVisibility(
+            visible = vm.localSearchOpen,
+            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(120))
+        ) {
+            OutlinedTextField(
+                value = vm.localFilter,
+                onValueChange = { vm.localFilter = it },
+                placeholder = { Text(vm.strings.s_searchAlbumSong, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).focusRequester(focusRequester),
+                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                trailingIcon = if (vm.localFilter.isNotBlank()) {
+                    {
+                        IconButton(onClick = { vm.localFilter = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = vm.strings.s_clearSearch, tint = PixelCyan)
+                        }
+                    }
+                } else null
+            )
+        }
+        val visibleJobs = vm.jobs.filter { it.status != "cancelled" }.sortedByDescending { it.createdAt }
+        if (visibleJobs.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(vm.strings.s_queue, color = PixelCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            for (job in visibleJobs) {
+                val jItems = vm.items.filter { it.jobId == job.id }.sortedBy { it.seq }
+                val done = jItems.count { it.status == "done" }
+                val totB = jItems.sumOf { it.size ?: 0L }
+                val gotB = jItems.sumOf { if (it.status == "done") (it.size ?: 0L) else it.received }
+                val pct = if (totB > 0) (gotB * 100 / totB).toInt() else if (jItems.isNotEmpty()) done * 100 / jItems.size else 0
+                val border = when (job.status) { "done" -> PixelGreen; "error" -> Color(0xFFFF5D5D); "running" -> PixelCyan; else -> Color(0xFF3A2780) }
+                PixelFrame(Modifier.fillMaxWidth().padding(vertical = 4.dp), border = border) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(job.label, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            when (job.status) { "running" -> "⬇ " + vm.strings.s_downloading; "queued" -> vm.strings.s_queued; "paused" -> "❚❚ " + vm.strings.s_paused; "error" -> "⚠ " + vm.strings.s_errors; "done" -> "✔ " + vm.strings.s_done; else -> job.status } + " · $done/${jItems.size} · $pct%",
+                            color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp
+                        )
+                    }
+                    if (!job.error.isNullOrBlank()) Text(job.error!!, color = Color(0xFFFF5D5D), fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                    LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).height(10.dp), color = PixelMagenta, trackColor = Color(0xFF0A0518))
+                    for (it in jItems.take(8)) {
+                        val mark = when (it.status) { "done" -> "✔"; "running" -> "⬇"; "error" -> "✖"; else -> "·" }
+                        val col = when (it.status) { "done" -> PixelGreen; "running" -> PixelCyan; "error" -> Color(0xFFFF5D5D); else -> PixelMuted }
+                        Text("$mark ${it.name}" + (it.error?.let { e -> " — ${e.take(80)}" } ?: ""), color = col, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (jItems.size > 8) Text("y ${jItems.size - 8} ${vm.strings.s_andMore}", color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    Row(Modifier.padding(top = 6.dp)) {
+                        when (job.status) {
+                            "running", "queued" -> {
+                                PixelButton(vm.strings.s_pauseBtn, { vm.scopeLaunch { vm.downloads.pauseJob(job.id) } }, Modifier.padding(end = 6.dp))
+                                PixelButton(vm.strings.s_cancel, { vm.scopeLaunch { vm.downloads.cancelJob(job.id) } }, color = PixelMagenta)
+                            }
+                            "paused", "error" -> {
+                                PixelButton(vm.strings.s_resume, { vm.scopeLaunch { vm.downloads.resumeJob(job.id) } }, Modifier.padding(end = 6.dp), color = PixelGreen)
+                                PixelButton(vm.strings.s_remove, { vm.scopeLaunch { vm.downloads.cancelJob(job.id) } }, color = PixelMagenta)
+                            }
+                            "done" -> PixelButton(vm.strings.s_hide, { vm.scopeLaunch { vm.downloads.dismissJob(job.id) } })
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        if (vm.tracks.isEmpty()) {
+            Text(vm.strings.s_nothingSaved, color = PixelMuted, fontFamily = FontFamily.Monospace)
+        } else if (vm.localFilter.isNotBlank()) {
+            LocalSearchResults(vm, localFuzzyResults(vm.tracks, vm.localFilter))
+        } else {
+            LocalTree(vm, vm.localPath, 0, vm.localPath == "/")
+        }
+        Spacer(Modifier.height(10.dp))
+        PixelButton(vm.strings.s_deleteAllLocal, {
+            vm.scopeLaunch {
+                for (t in vm.tracks) vm.config.dao.deleteTrack(t.id)
+                vm.setStatus(vm.strings.s_allDeletedLocal)
+            }
+        }, color = PixelMagenta)
+            }
+        }
+    }
+}
+
+@Composable
+fun LocalTree(vm: AppViewModel, prefix: String, depth: Int, expandAll: Boolean) {
+    val pre = if (prefix == "/") "/" else "$prefix/"
+    val inPrefix = vm.tracks.filter { prefix == "/" || it.remotePath == prefix || it.remotePath.startsWith(pre) }
+    val dirs = inPrefix.mapNotNull { t ->
+        val rest = if (prefix == "/") t.remotePath.trimStart('/') else t.remotePath.removePrefix(pre)
+        val parts = rest.split("/").filter { it.isNotEmpty() }
+        if (parts.size > 1) parts[0] else null
+    }.distinct().sorted()
+    val direct = inPrefix.filter { trackFolderOf(it.remotePath) == prefix }
+    Column(Modifier.then(if (depth > 0) Modifier.padding(start = 14.dp) else Modifier)) {
+        for (d in dirs) {
+            val path = (if (prefix == "/") "" else prefix) + "/" + d
+            val sub = vm.tracks.filter { it.remotePath == path || it.remotePath.startsWith("$path/") }
+            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("📁 ", fontFamily = FontFamily.Monospace)
+                Text(d, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).clickable { vm.localPath = path })
+                Text("${sub.size} · ${fmtSize(sub.sumOf { it.size })}", color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                IconButton(
+                    onClick = {
+                        val sorted = sub.sortedBy { it.remotePath.lowercase() }
+                        vm.playLocalList(sorted, 0)
+                    },
+                    modifier = Modifier.padding(start = 4.dp).size(36.dp)
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = vm.strings.s_playFolder, tint = PixelCyan)
+                }
+                PixelButton("🗑", {
+                    vm.scopeLaunch {
+                        for (t in sub) vm.config.dao.deleteTrack(t.id)
+                        vm.setStatus(vm.strings.s_folderDeletedPrefix + path)
+                    }
+                }, Modifier.padding(start = 4.dp), color = PixelMagenta)
+            }
+            if (expandAll) LocalTree(vm, path, depth + 1, true)
+        }
+        for (t in direct.sortedBy { it.name.lowercase() }) {
+            Row(
+                Modifier.fillMaxWidth().clickable { vm.playLocalTrack(t) }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val isList = t.ext.lowercase() in PLAYLIST_EXTS
+                if (isList) {
+                    Box(Modifier.background(Color(0xFFFF9F1C)).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                        Text("M3U", color = Color.Black, fontFamily = FontFamily.Monospace, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    Spacer(Modifier.width(7.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text((if (isList) "📋 " else "📀 ") + t.name, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t.remotePath + " · " + fmtSize(t.size) + if (t.storage == "fs") " · 📁 carpeta" else "", color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = {
+                    vm.scopeLaunch {
+                        vm.config.dao.deleteTrack(t.id)
+                        if (t.storage == "cache") runCatching { File(t.cachePath).delete() }
+                        vm.setStatus(vm.strings.s_deletedPrefix + t.name)
+                    }
+                }) { Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta) }
+            }
+            HorizontalDivider(color = Color(0xFF2B1260))
+        }
+    }
+}
+
+fun trackFolderOf(remotePath: String): String {
+    val parts = remotePath.split("/").dropLast(1).filter { it.isNotEmpty() }
+    return "/" + parts.joinToString("/")
+}
+
+/** Fuzzy LOCAL: sin acentos; cada palabra debe ser subsecuencia. */
+fun fuzzyNormalize(s: String): String {
+    val nfd = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+    return nfd.replace(Regex("\\p{Mn}+"), "").replace(Regex("[^a-z0-9]+"), " ").trim()
+}
+
+private fun subsequenceScore(query: String, text: String): Int {
+    if (query.isEmpty()) return 0
+    var qi = 0
+    var score = 0
+    var lastHit = -2
+    for (i in text.indices) {
+        if (qi >= query.length) break
+        if (text[i] == query[qi]) {
+            score += if (i == lastHit + 1) 3 else 1 // racha contigua vale más
+            if (i == 0 || text[i - 1] == ' ') score += 2 // inicio de palabra
+            lastHit = i
+            qi++
+        }
+    }
+    if (qi < query.length) return -1
+    return score - (text.length - query.length) / 8
+}
+
+/** Score; -1 = sin coincidencia. */
+fun fuzzyScore(queryRaw: String, vararg fields: String): Int {
+    val q = fuzzyNormalize(queryRaw)
+    if (q.isEmpty()) return 0
+    val words = q.split(" ").filter { it.isNotEmpty() }
+    if (words.isEmpty()) return 0
+    var best = -1
+    for (f in fields) {
+        val t = fuzzyNormalize(f)
+        var total = 0
+        var ok = true
+        for (w in words) {
+            val sc = whendbContainsScore(w, t)
+            if (sc < 0) { ok = false; break }
+            total += sc
+        }
+        if (ok) best = maxOf(best, total)
+    }
+    return best
+}
+
+private fun whendbContainsScore(word: String, text: String): Int {
+    if (text.contains(word)) return 100 + word.length * 4 - text.length / 16
+    return subsequenceScore(word, text)
+}
+
+/** Si coincide un álbum, incluye también sus canciones. */
+fun localFuzzyResults(tracks: List<LocalTrackEntity>, queryRaw: String): List<LocalTrackEntity> {
+    val q = queryRaw.trim()
+    if (q.isBlank()) return tracks
+    val scored = tracks.map { t ->
+        val folder = trackFolderOf(t.remotePath)
+        val albumSeg = folder.substringAfterLast('/')
+        val s = fuzzyScore(q, t.name, t.remotePath, folder, albumSeg, t.sourceName)
+        t to s
+    }
+    val direct = scored.filter { it.second >= 0 }
+    if (direct.isEmpty()) return emptyList()
+    val foldersHit = direct.map { trackFolderOf(it.first.remotePath) }.toSet()
+    val albumsHit = foldersHit.map { it.substringBeforeLast('/') }.toSet()
+    val out = scored.filter { (t, s) ->
+        s >= 0 || trackFolderOf(t.remotePath) in foldersHit ||
+            trackFolderOf(t.remotePath).substringBeforeLast('/') in albumsHit
+    }
+    return out.sortedWith(
+        compareByDescending<Pair<LocalTrackEntity, Int>> { it.second }
+            .thenBy { it.first.remotePath.lowercase() }
+    ).map { it.first }
+}
+
+@Composable
+fun LocalSearchResults(vm: AppViewModel, results: List<LocalTrackEntity>) {
+    if (results.isEmpty()) {
+        Text(vm.strings.s_noResults, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
+        return
+    }
+    Text(
+        vm.strings.fmtResults(results.size),
+        color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+        modifier = Modifier.padding(vertical = 4.dp)
+    )
+    for (t in results) {
+        val isList = t.ext.lowercase() in PLAYLIST_EXTS
+        Row(
+            Modifier.fillMaxWidth().clickable { vm.playLocalTrack(t) }.padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isList) {
+                Box(Modifier.background(Color(0xFFFF9F1C)).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                    Text("M3U", color = Color.Black, fontFamily = FontFamily.Monospace, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Spacer(Modifier.width(7.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    (if (isList) "📋 " else "📀 ") + t.name,
+                    color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    t.remotePath + " · " + fmtSize(t.size) + if (t.storage == "fs") " · 📁 carpeta" else "",
+                    color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = {
+                vm.scopeLaunch {
+                    vm.config.dao.deleteTrack(t.id)
+                    if (t.storage == "cache") runCatching { File(t.cachePath).delete() }
+                    vm.setStatus(vm.strings.s_deletedPrefix + t.name)
+                }
+            }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta)
+            }
+        }
+        HorizontalDivider(color = Color(0xFF2B1260))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LanguagePicker(vm: AppViewModel) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it }
+    ) {
+        OutlinedTextField(
+            value = vm.lang.nativeName,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(vm.strings.s_language, fontFamily = FontFamily.Monospace) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth()
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.background(PixelPanel)
+        ) {
+            AppLang.entries.forEach { l ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "${l.nativeName} (${l.code.uppercase()})",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = if (l == vm.lang) PixelYellow else Color(0xFFE8E6FF)
+                        )
+                    },
+                    onClick = {
+                        vm.lang = l
+                        vm.config.languageCode = l.code
+                        vm.setStatus(l.nativeName)
+                        expanded = false
+                    },
+                    trailingIcon = if (l == vm.lang) {
+                        { Icon(Icons.Filled.Check, contentDescription = null, tint = PixelYellow, modifier = Modifier.size(16.dp)) }
+                    } else null
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(vm: AppViewModel) {
+    val context = LocalContext.current
+    var editing by remember { mutableStateOf<Source?>(null) }
+    var showForm by remember { mutableStateOf(false) }
+    val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            val doc = DocumentFile.fromTreeUri(context, uri)
+            vm.config.folderTreeUri = uri.toString()
+            vm.config.folderName = doc?.name ?: ""
+            vm.setStatus(vm.strings.s_folderChosenPrefix + (doc?.name ?: ""))
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
+        Text(vm.strings.s_sources, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        Spacer(Modifier.height(8.dp))
+        LanguagePicker(vm)
+        Spacer(Modifier.height(10.dp))
+        if (vm.config.sources.value.isEmpty()) {
+            Text(vm.strings.s_noSources, color = PixelMuted, fontFamily = FontFamily.Monospace)
+        }
+        for (src in vm.config.sources.value) {
+            PixelFrame(Modifier.fillMaxWidth().padding(vertical = 4.dp), border = if (vm.config.activeSourceId.value == src.id) PixelYellow else Color(0xFF3A2780)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(src.label(), color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(src.protocol.name + " · " + (if (src.protocol == Protocol.WEBDAV) src.url else "${src.sftpUser}@${src.sftpHost}:${src.sftpPort}"), color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    PixelButton(vm.strings.s_edit, { editing = src; showForm = true })
+                    Spacer(Modifier.width(6.dp))
+                    PixelButton("▶", {
+                        vm.config.setActive(src.id)
+                        vm.scopeLaunch { vm.navigate(vm.config.currentPath.value); vm.tab = Tab.EXPLORE }
+                    }, color = PixelGreen)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row {
+            PixelButton(vm.strings.s_new, { editing = Source(id = vm.config.newSourceId()); showForm = true }, Modifier.padding(end = 8.dp))
+            PixelButton(vm.strings.s_deleteAll, {
+                vm.scopeLaunch { vm.config.clearAllSources(); vm.setStatus(vm.strings.s_deleted) }
+            }, color = PixelMagenta)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(vm.strings.s_downloads, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        Text(
+            when {
+                vm.config.folderTreeUri.isBlank() -> vm.strings.s_internal
+                else -> "✔ " + vm.config.folderName
+            },
+            color = PixelGreen, fontFamily = FontFamily.Monospace, fontSize = 14.sp
+        )
+        Spacer(Modifier.height(6.dp))
+        Row {
+            PixelButton("📁 …", { folderLauncher.launch(null) }, Modifier.padding(end = 8.dp))
+            if (vm.config.folderTreeUri.isNotBlank()) {
+                PixelButton(vm.strings.s_forget, {
+                    vm.config.folderTreeUri = ""; vm.config.folderName = ""
+                    vm.setStatus(vm.strings.s_internal + ".")
+                }, color = PixelMagenta)
+            }
+        }
+        if (showForm) {
+            SourceFormDialog(
+                initial = editing ?: Source(id = vm.config.newSourceId()),
+                lang = vm.lang,
+                onDismiss = { showForm = false },
+                onSave = { s ->
+                    vm.scopeLaunch {
+                        vm.config.saveSource(s)
+                        vm.setStatus(vm.strings.s_savedOk)
+                        showForm = false
+                    }
+                }
+            )
+        }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SourceFormDialog(initial: Source, lang: AppLang = AppLang.EN, onDismiss: () -> Unit, onSave: (Source) -> Unit) {
+    val strings = Strings(lang)
+    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var protocol by remember(initial.id) { mutableStateOf(initial.protocol) }
+    var url by remember(initial.id) { mutableStateOf(initial.url) }
+    var user by remember(initial.id) { mutableStateOf(initial.user) }
+    var pass by remember(initial.id) { mutableStateOf(initial.pass) }
+    var path by remember(initial.id) { mutableStateOf(initial.remotePath) }
+    var sftpHost by remember(initial.id) { mutableStateOf(initial.sftpHost) }
+    var sftpPort by remember(initial.id) { mutableStateOf(initial.sftpPort.toString()) }
+    var sftpUser by remember(initial.id) { mutableStateOf(initial.sftpUser) }
+    var sftpPass by remember(initial.id) { mutableStateOf(initial.sftpPassword) }
+    var sftpKey by remember(initial.id) { mutableStateOf(initial.sftpKeyPath) }
+    var sftpPath by remember(initial.id) { mutableStateOf(initial.sftpRemotePath) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PixelPanel,
+        title = { Text(strings.s_source, color = PixelYellow, fontFamily = FontFamily.Monospace) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(name, { name = it }, label = { Text(strings.s_name) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Row {
+                    FilterChip(selected = protocol == Protocol.WEBDAV, onClick = { protocol = Protocol.WEBDAV }, label = { Text("WebDAV") })
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(selected = protocol == Protocol.SFTP, onClick = { protocol = Protocol.SFTP }, label = { Text("SFTP") })
+                }
+                Spacer(Modifier.height(8.dp))
+                if (protocol == Protocol.WEBDAV) {
+                    OutlinedTextField(url, { url = it }, label = { Text(strings.s_url) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(user, { user = it }, label = { Text(strings.s_user) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(pass, { pass = it }, label = { Text(strings.s_password) }, singleLine = true, modifier = Modifier.fillMaxWidth(), visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    OutlinedTextField(path, { path = it }, label = { Text(strings.s_initialFolder) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                } else {
+                    OutlinedTextField(sftpHost, { sftpHost = it }, label = { Text(strings.s_sftpHost) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(sftpPort, { sftpPort = it }, label = { Text(strings.s_port) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(sftpUser, { sftpUser = it }, label = { Text(strings.s_sftpUser) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(sftpPass, { sftpPass = it }, label = { Text(strings.s_sftpPassword) }, singleLine = true, modifier = Modifier.fillMaxWidth(), visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    OutlinedTextField(sftpKey, { sftpKey = it }, label = { Text(strings.s_keyPath) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(sftpPath, { sftpPath = it }, label = { Text(strings.s_sftpInitialFolder) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text(strings.s_sftpNote, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(initial.copy(
+                    name = name, protocol = protocol, url = url, user = user, pass = pass,
+                    remotePath = path.ifBlank { "/" },
+                    sftpHost = sftpHost, sftpPort = sftpPort.toIntOrNull() ?: 22,
+                    sftpUser = sftpUser, sftpPassword = sftpPass, sftpKeyPath = sftpKey, sftpRemotePath = sftpPath.ifBlank { "/" }
+                ))
+            }) { Text(strings.s_saveBtn, color = PixelGreen, fontFamily = FontFamily.Monospace) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace) } }
+    )
+}
