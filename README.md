@@ -1,56 +1,52 @@
-# PIXEL TAPE — Android nativa
+# PIXEL TAPE
 
-Reproductor retro para Android que reproduce y descarga música desde tus
-propios servidores **WebDAV** o **SFTP**, con escucha sin conexión en LOCAL.
-La reproducción continúa en segundo plano con la pantalla apagada.
+A retro-looking Android music player for your own servers. It streams and
+downloads from **WebDAV** and **SFTP** sources, mirrors whole albums for
+offline listening, and keeps playing in the background with the screen off.
 
-## Qué hace
+![Play](docs/screenshots/play.png)
+![Explore](docs/screenshots/explore.png)
+![Local](docs/screenshots/local.png)
 
-- **PLAY**: cassette animado propio por álbum (misma dirección en ambas
-  bobinas; la de menos cinta gira más rápido), controles de transporte,
-  shuffle/repeat, volumen y visualizador de altura fija. Nunca se muestra
-  señal falsa: si el `Visualizer` del sistema no entrega onda real, la UI
-  usa animación explícita.
-- **EXPLORAR**: lista fusionada de tus fuentes WebDAV/SFTP. Descarga
-  canciones sueltas o álbumes completos (recursivo) con el icono de la fila.
-  Soporta listas `.m3u`/`.m3u8`: al tocar una lista suena en su orden.
-- **LOCAL**: árbol espejo del servidor (sin mezclar fuentes), búsqueda
-  difusa (sin acentos, por subsecuencia; al encontrar un álbum aparecen
-  también sus canciones), reproducción por carpeta y cola de descargas
-  persistente con pausa/seguir/cancelar y reanudación por `Range`.
-- **AJUSTES**: fuentes múltiples (URL/usuario/clave y carpeta inicial),
-  carpeta destino SAF en interno/SD, idioma de la interfaz
-  (EN/ES/IT/FR/DE/PT) persistido.
+> Screenshots use synthetic demo data on an emulator — no real library,
+> account, or device content.
 
-## Datos y seguridad
+## Highlights
 
-- Fuentes y cola en Room; contraseñas solo en
-  `EncryptedSharedPreferences` (Keystore). Nunca en claro en la BD.
-- Certificados: pinning por host solo tras confirmación explícita del
-  usuario en el diálogo. Si la huella cambia, vuelve a preguntar.
-- Descargas siempre a disco (temporal + copia a SAF si hay carpeta
-  elegida); nunca un fichero entero en memoria.
-- Al reproducir por WebDAV se inyecta `Authorization` Basic por fuente en
-  el servicio (`?src=<id>`); no se incrusta la credencial en la URL.
+- **Hybrid listening** — stream on the fly, or save tracks/albums to
+  LOCAL and play offline. WebDAV and SFTP sources side by side.
+- **Retro cassette deck** — per-album cassette identity (colors, spots,
+  tape type, serial), reels turning together (less tape = faster),
+  folder covers in Explore and Play (tap to enlarge). Images never
+  enter the audio queue.
+- **Persistent download queue** — survives restarts, resumes with
+  `Range`/skip, retries with backoff, pause/resume/cancel. Deduplication:
+  nothing already saved or queued is enqueued again.
+- **Background playback** — foreground media service with notification
+  controls, wake lock and audio focus; closing the app from Recents
+  does not stop the music.
+- **Made for real libraries** — `.m3u`/`.m3u8` playlists, folder covers
+  (`folder.jpg`, `cover.*`, …), pull-to-refresh, fuzzy search, saved/
+  queued badges, SAF destination folder (internal/SD) preserving the
+  server folder structure.
+- **Private by design** — passwords only in Android Keystore-backed
+  encrypted storage; certificate pinning per host only after you accept
+  the dialog. Six UI languages: EN/ES/IT/FR/DE/PT. See [`specs.md`](specs.md).
 
-## Compilar
+## Build
 
-Requisitos: JDK 21 o 23 y Android SDK (compileSdk 35).
+Requires JDK 21 or 23 and the Android SDK (compileSdk 35).
 
 ```bash
 cd native-app
-export JAVA_HOME=$(/usr/libexec/java_home -v 23)   # macOS; en Linux, tu JDK 21/23
 ./gradlew assembleDebug
+# APK: native-app/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-APK de debug: `native-app/app/build/outputs/apk/debug/app-debug.apk`.
+Releases are built automatically by GitHub Actions on tags (`vX.Y.Z`)
+and published as GitHub Releases with the APK attached.
 
-`local.properties` (con `sdk.dir`) es local y está en `.gitignore`.
+## Stack
 
-## Notas
-
-- Segundo plano: `MediaSessionService` foreground `mediaPlayback` con
-  WakeLock, AudioFocus y notificación con controles. Cerrar la app desde
-  Recientes no detiene la música en curso.
-- El slider de posición solo hace seek al soltar (`onValueChangeFinished`).
-- Idioma por defecto: inglés. Se cambia en AJUSTES y persiste al reiniciar.
+Kotlin + Jetpack Compose + Media3/ExoPlayer, OkHttp (WebDAV), JSch
+(SFTP), Room, SAF. Package: `com.dwerbam.pixeltape`.
