@@ -13,8 +13,9 @@ android {
         applicationId "com.dwerbam.pixeltape"
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName "1.0"
+        // En CI se inyectan con -PreleaseVersionName/-PreleaseVersionCode desde el tag (vX.Y.Z).
+        versionCode project.hasProperty("releaseVersionCode") ? project.property("releaseVersionCode").toString().toInteger() : 1
+        versionName project.hasProperty("releaseVersionName") ? project.property("releaseVersionName").toString() : "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }
