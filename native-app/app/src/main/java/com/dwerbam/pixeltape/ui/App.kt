@@ -83,6 +83,11 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var localIndex by mutableStateOf(-1)
     var playbackSource by mutableStateOf("remote")
     var upNextEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
+    val playScrollState = androidx.compose.foundation.ScrollState(0)
+    val localScrollState = androidx.compose.foundation.ScrollState(0)
+    val settingsScrollState = androidx.compose.foundation.ScrollState(0)
+    val exploreListState = androidx.compose.foundation.lazy.LazyListState()
+    val exploreHeaderScrollState = androidx.compose.foundation.ScrollState(0)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1146,7 +1151,7 @@ fun PlayScreen(vm: AppViewModel) {
     LaunchedEffect(ps.positionMs, ps.durationMs) {
         if (!dragging && ps.durationMs > 0) sliderPos = ps.positionMs.toFloat() / ps.durationMs.toFloat()
     }
-    CenteredColumn(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp)) {
+    CenteredColumn(Modifier.fillMaxSize().verticalScroll(vm.playScrollState).padding(horizontal = 10.dp, vertical = 8.dp)) {
             PixelFrame(Modifier.fillMaxWidth()) {
                 if (playCover != null) {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1321,7 +1326,7 @@ fun ExploreScreen(vm: AppViewModel) {
     LaunchedEffect(vm.browsingPath, vm.entries) { vm.loadExploreTopCover() }
     val topCoverEntry = vm.coverViewerEntryAtTop()
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+        Row(Modifier.horizontalScroll(vm.exploreHeaderScrollState).padding(vertical = 6.dp)) {
             val parts = vm.browsingPath.split("/").filter { it.isNotEmpty() }
             var acc = ""
             TextButton(onClick = { vm.scopeLaunch { vm.navigate("/") } }) { Text("⌂ /", color = PixelCyan, fontFamily = FontFamily.Monospace) }
@@ -1377,7 +1382,7 @@ fun ExploreScreen(vm: AppViewModel) {
             onRefresh = { vm.scopeLaunch { vm.navigate(vm.browsingPath) } },
             modifier = Modifier.weight(1f)
         ) {
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = vm.exploreListState) {
             items(filtered, key = { it.sourceId + "|" + it.remotePath }) { e ->
                 val hasLocal = vm.tracks.any { it.id == vm.localIdForEntry(e) }
                 val inQueue = vm.items.any { it.localId == vm.localIdForEntry(e) && (it.status == "queued" || it.status == "running") }
@@ -1456,7 +1461,7 @@ fun LocalScreen(vm: AppViewModel) {
     LaunchedEffect(vm.localSearchOpen) {
         if (vm.localSearchOpen) runCatching { focusRequester.requestFocus() }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(vm.localScrollState).padding(10.dp)) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
         AnimatedVisibility(
@@ -1812,7 +1817,7 @@ fun SettingsScreen(vm: AppViewModel) {
         }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(vm.settingsScrollState).padding(12.dp)) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
         Text(vm.strings.s_sources, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
