@@ -82,6 +82,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var localQueueEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
     var localIndex by mutableStateOf(-1)
     var playbackSource by mutableStateOf("remote")
+    var upNextEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -139,6 +140,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                             c.setMediaItems(pending.items, pending.index, 0L)
                             c.prepare(); c.play()
                         }
+                        is PendingPlay.StartEntries -> startQueue(pending.entries, pending.index)
                     }
                 }
                 return
@@ -153,11 +155,16 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         data class Remote(val index: Int) : PendingPlay()
         object Local : PendingPlay()
         data class Items(val items: List<androidx.media3.common.MediaItem>, val index: Int) : PendingPlay()
+        data class StartEntries(val entries: List<RemoteEntry>, val index: Int) : PendingPlay()
     }
     @Volatile private var pendingPlay: PendingPlay? = null
 
     fun syncPlayState() {
         val c = controller ?: return
+        val idx = c.currentMediaItemIndex
+        if (upNextEntries.isNotEmpty() && idx in upNextEntries.indices) {
+            queueIndex = idx; localIndex = idx
+        }
         PlayerState.publish(c, PlayerState._state.value.title, PlayerState._state.value.subtitle)
     }
 
@@ -248,6 +255,212 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         scope.launch { navigate(browsingPath) }
     }
 
+    private fun applyControllerQueue(c: androidx.media3.session.MediaController, from: Int) {
+        val entries = upNextEntries
+        if (entries.isEmpty()) {
+            c.clearMediaItems()
+            queueIndex = -1; localIndex = -1
+            return
+        }
+        val start = from.coerceIn(0, entries.lastIndex)
+        val items = entries.map { entry ->
+            val localTrack = tracks.firstOrNull { it.id == localIdForEntry(entry) }
+            val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
+            val src = config.sourceById(entry.sourceId) ?: config.activeSource()
+            if (localFile != null) {
+                PlaybackService.mediaItemFor(entry, src ?: entryToSource(entry), webdav, localFile)
+            } else {
+                val safUri = localTrack?.let { resolveSafUri(it) }
+                val base = PlaybackService.mediaItemFor(entry, src ?: entryToSource(entry), webdav)
+                if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
+            }
+        }
+        c.setMediaItems(items, start, 0L)
+        c.prepare(); c.play()
+        queueIndex = start; localIndex = start
+        val e = entries[start]
+        PlayerState._state.value = PlayerState._state.value.copy(
+            title = e.name,
+            subtitle = if (playbackSource == "local") "💾 " + e.remotePath else e.remotePath
+        )
+        queueEntries = entries; localQueueEntries = entries
+    }
+
+    private fun entryToSource(e: RemoteEntry): Source =
+        config.sourceById(e.sourceId) ?: config.activeSource() ?: Source(
+            id = e.sourceId.ifBlank { "unknown" }, name = e.sourceName, protocol = Protocol.WEBDAV,
+            url = "", user = "", pass = "", remotePath = "/"
+        )
+
+    /** Sustituye la cola: reproducción inmediata en [index] y resto como Up next. */
+    fun startQueue(entriesIn: List<RemoteEntry>, index: Int) {
+        startQueueMerged(entriesIn, index, replace = true)
+    }
+
+    /**
+     * Cola unificada: [entriesIn] con [index] como inmediata.
+     * Con replace=false conserva lo ya encolado tras lo nuevo (tocar un
+     * tema no borra lo que el usuario había añadido con + Cola).
+     */
+    fun startQueueMerged(entriesIn: List<RemoteEntry>, index: Int, replace: Boolean) {
+        val fresh = entriesIn.filter { it.isAudio() }
+        if (fresh.isEmpty()) return
+        val start = index.coerceIn(0, fresh.lastIndex)
+        val existing = if (replace) emptyList() else upNextEntries
+        val entries = fresh + existing
+        upNextEntries = entries
+        queueEntries = entries; localQueueEntries = entries
+        playbackSource = "queue"
+        queueIndex = start; localIndex = start
+        val c = controller
+        if (c == null) {
+            pendingPlay = PendingPlay.StartEntries(entries, start)
+            val e = entries[start]
+            PlayerState._state.value = PlayerState._state.value.copy(title = e.name, subtitle = e.remotePath)
+            setStatus(strings.s_connectingPlayer)
+            scope.launch { connectController() }
+            return
+        }
+        applyControllerQueue(c, start)
+    }
+
+    /** Añade al final de Up next sin tocar la reproducción. Mismo tema puede repetirse si se toca dos veces. */
+    fun addToPlayQueue(e: RemoteEntry) {
+        if (!e.isAudio()) return
+        upNextEntries = upNextEntries + e
+        val c = controller ?: run {
+            if (upNextEntries.size == 1) {
+                pendingPlay = PendingPlay.StartEntries(upNextEntries, 0)
+                scope.launch { connectController() }
+            }
+            setStatus(strings.s_addedToPlayQueue + ": " + e.name)
+            return
+        }
+        if (upNextEntries.size == 1 && c.mediaItemCount == 0) {
+            applyControllerQueue(c, 0)
+        } else {
+            val localTrack = tracks.firstOrNull { it.id == localIdForEntry(e) }
+            val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
+            val src = config.sourceById(e.sourceId) ?: config.activeSource() ?: entryToSource(e)
+            val base = PlaybackService.mediaItemFor(e, src, webdav, localFile)
+            val item = if (localFile != null) base else {
+                val safUri = localTrack?.let { resolveSafUri(it) }
+                if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
+            }
+            c.addMediaItem(item)
+        }
+        setStatus(strings.s_addedToPlayQueue + ": " + e.name)
+    }
+
+    fun addEntriesToPlayQueue(list: List<RemoteEntry>) {
+        list.filter { it.isAudio() }.forEach { addToPlayQueue(it) }
+    }
+
+    fun addLocalTrackToPlayQueue(t: LocalTrackEntity) {
+        if (t.ext.lowercase() in PLAYLIST_EXTS) { setStatus(strings.s_unsupportedFormatPrefix + t.ext); return }
+        addToPlayQueue(RemoteEntry(t.name, t.remotePath, t.remotePath, false, t.size, t.ext, t.sourceId, t.sourceName))
+    }
+
+    fun jumpToQueueIndex(idx: Int) {
+        val c = controller ?: return
+        if (idx !in upNextEntries.indices) return
+        c.seekTo(idx, 0L); c.play()
+        queueIndex = idx; localIndex = idx
+        syncPlayState()
+    }
+
+    fun moveQueueItem(from: Int, delta: Int) {
+        val to = from + delta
+        if (from !in upNextEntries.indices || to !in upNextEntries.indices) return
+        val c = controller
+        val current = c?.currentMediaItemIndex ?: queueIndex
+        val wasPlaying = c?.isPlaying == true
+        val pos = if (c != null && c.currentMediaItemIndex == from) c.currentPosition else 0L
+        val mutable = upNextEntries.toMutableList()
+        val item = mutable.removeAt(from)
+        mutable.add(to, item)
+        upNextEntries = mutable
+        queueEntries = mutable; localQueueEntries = mutable
+        if (c != null) {
+            val keepPos = if (to == current) pos else 0L
+            val keepIndex = when {
+                current == from -> to
+                current == to && delta > 0 -> to - 1
+                current == to && delta < 0 -> to + 1
+                else -> current
+            }
+            val mediaItems = mutable.map { entry ->
+                val localTrack = tracks.firstOrNull { it.id == localIdForEntry(entry) }
+                val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
+                val src = config.sourceById(entry.sourceId) ?: config.activeSource() ?: entryToSource(entry)
+                val base = PlaybackService.mediaItemFor(entry, src, webdav, localFile)
+                if (localFile != null) base else {
+                    val safUri = localTrack?.let { resolveSafUri(it) }
+                    if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
+                }
+            }
+            c.setMediaItems(mediaItems, keepIndex.coerceIn(0, mutable.lastIndex), keepPos)
+            c.prepare()
+            if (wasPlaying) c.play() else c.pause()
+            queueIndex = keepIndex; localIndex = keepIndex
+        } else {
+            queueIndex = if (current == from) to else current
+            localIndex = queueIndex
+        }
+    }
+
+    fun removeQueueAt(idx: Int) {
+        if (idx !in upNextEntries.indices) return
+        val c = controller
+        val mutable = upNextEntries.toMutableList()
+        val removed = mutable.removeAt(idx)
+        upNextEntries = mutable
+        queueEntries = mutable; localQueueEntries = mutable
+        if (c != null && c.mediaItemCount > 0) {
+            val current = c.currentMediaItemIndex
+            when {
+                mutable.isEmpty() -> c.clearMediaItems()
+                idx < current -> c.removeMediaItem(idx)
+                idx == current -> c.removeMediaItem(idx)
+                else -> c.removeMediaItem(idx)
+            }
+            val newIndex = when {
+                mutable.isEmpty() -> -1
+                idx < current -> current - 1
+                idx == current -> minOf(idx, mutable.lastIndex)
+                else -> current
+            }
+            queueIndex = newIndex; localIndex = newIndex
+            if (mutable.isNotEmpty() && idx == current) { c.prepare(); c.play() }
+        } else {
+            queueIndex = if (queueIndex > idx) queueIndex - 1 else queueIndex
+            localIndex = queueIndex
+        }
+        setStatus(strings.s_removeFromPlayQueue + ": " + removed.name)
+        syncPlayState()
+    }
+
+    fun clearPlayQueue() {
+        val keepCurrent = upNextEntries.getOrNull(queueIndex.coerceAtLeast(0))
+        upNextEntries = listOfNotNull(keepCurrent)
+        queueEntries = upNextEntries; localQueueEntries = upNextEntries
+        val c = controller
+        if (c != null) {
+            if (keepCurrent == null) c.clearMediaItems()
+            else {
+                val current = c.currentMediaItemIndex
+                if (current > 0) {
+                    for (i in c.mediaItemCount - 1 downTo 0) {
+                        if (i != current) c.removeMediaItem(i)
+                    }
+                }
+            }
+        }
+        queueIndex = if (keepCurrent != null) 0 else -1; localIndex = queueIndex
+        setStatus(strings.s_clearPlayQueue)
+        syncPlayState()
+    }
+
     fun playRemote(entry: RemoteEntry) {
         // Si ya está guardada y hay fichero local/SAF, reproducir desde
         // LOCAL (sin red). Si no, streaming remoto de la carpeta actual.
@@ -260,16 +473,14 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             playLocalTrack(local)
             return
         }
-        val list = entries.filter { it.isPlayable() }
-        queueEntries = list
-        queueIndex = list.indexOfFirst { it.sourceId == entry.sourceId && it.remotePath == entry.remotePath }.let { if (it < 0) 0 else it }
-        if (queueEntries.isEmpty()) queueEntries = listOf(entry)
-        playbackSource = "remote"
-        playQueueAt(queueIndex)
+        val list = entries.filter { it.isAudio() }
+        val idx = list.indexOfFirst { it.sourceId == entry.sourceId && it.remotePath == entry.remotePath }.let { if (it < 0) 0 else it }
+        if (list.isEmpty()) startQueueMerged(listOf(entry), 0, replace = upNextEntries.isEmpty()) else startQueueMerged(list, idx, replace = upNextEntries.isEmpty())
         tab = Tab.PLAY
     }
 
     fun playQueueAt(idx: Int) {
+        if (upNextEntries.isNotEmpty()) { jumpToQueueIndex(idx); return }
         val e = queueEntries.getOrNull(idx) ?: return
         queueIndex = idx
         val c = controller
@@ -316,8 +527,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         localIndex = if (startTrack != null && startTrack.ext.lowercase() !in PLAYLIST_EXTS) {
             audio.indexOfFirst { it.id == startTrack.id }.let { if (it < 0) 0 else it }
         } else 0
-        playbackSource = "local"
-        playCurrentLocal()
+        startQueueMerged(localQueueEntries, localIndex, replace = upNextEntries.isEmpty())
         tab = Tab.PLAY
     }
 
@@ -607,7 +817,14 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     }
     fun nextTrack(manual: Boolean = true) {
         val c = controller ?: return
-        if (playbackSource == "local") {
+        if (upNextEntries.isNotEmpty()) {
+            if (shuffle && upNextEntries.size > 1) {
+                var n = queueIndex; while (n == queueIndex) n = upNextEntries.indices.random()
+                jumpToQueueIndex(n)
+            } else if (c.hasNextMediaItem()) c.seekToNextMediaItem()
+            else if (repeat == 1 || manual) c.seekTo(0, 0)
+            else c.pause()
+        } else if (playbackSource == "local") {
             if (localQueueEntries.isNotEmpty()) {
                 localIndex = if (shuffle && localQueueEntries.size > 1) {
                     var n = localIndex; while (n == localIndex) n = (localQueueEntries.indices).random(); n
@@ -624,7 +841,8 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     }
     fun prevTrack() {
         val c = controller ?: return
-        if (playbackSource == "local" && localQueueEntries.isNotEmpty()) {
+        if (upNextEntries.isNotEmpty() && c.hasPreviousMediaItem()) c.seekToPreviousMediaItem()
+        else if (playbackSource == "local" && localQueueEntries.isNotEmpty()) {
             localIndex = if (localIndex - 1 < 0) localQueueEntries.lastIndex else localIndex - 1
             playCurrentLocal()
         } else if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem()
@@ -1034,6 +1252,62 @@ fun PlayScreen(vm: AppViewModel) {
                 )
             }
         }
+        Spacer(Modifier.height(10.dp))
+        PixelFrame(Modifier.fillMaxWidth(), border = PixelCyan) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(vm.strings.s_upNext, color = PixelCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                if (vm.upNextEntries.size > 1) {
+                    TextButton(onClick = { vm.clearPlayQueue() }) {
+                        Text(vm.strings.s_clearPlayQueue, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                    }
+                }
+            }
+            val currentIdx = vm.queueIndex.coerceAtLeast(0)
+            if (vm.upNextEntries.isEmpty()) {
+                Text(vm.strings.s_emptyPlayQueue, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 6.dp))
+            } else {
+                vm.upNextEntries.forEachIndexed { idx, entry ->
+                    val isCurrent = idx == currentIdx
+                    val isPast = idx < currentIdx
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { vm.jumpToQueueIndex(idx) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (isCurrent) "▶" else "${idx + 1}.",
+                            color = if (isCurrent) PixelGreen else PixelMuted,
+                            fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                            modifier = Modifier.width(28.dp)
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                entry.name,
+                                color = if (isCurrent) PixelGreen else if (isPast) PixelMuted else Color(0xFFE8E6FF),
+                                fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                entry.remotePath,
+                                color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { vm.moveQueueItem(idx, -1) }, enabled = idx > 0, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = vm.strings.s_moveUp, tint = if (idx > 0) PixelCyan else PixelMuted)
+                        }
+                        IconButton(onClick = { vm.moveQueueItem(idx, 1) }, enabled = idx < vm.upNextEntries.lastIndex, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = vm.strings.s_moveDown, tint = if (idx < vm.upNextEntries.lastIndex) PixelCyan else PixelMuted)
+                        }
+                        IconButton(onClick = { vm.removeQueueAt(idx) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = vm.strings.s_removeFromPlayQueue, tint = PixelMagenta)
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFF2B1260))
+                }
+            }
+        }
     }
 }
 
@@ -1155,6 +1429,9 @@ fun ExploreScreen(vm: AppViewModel) {
                             )
                         }
                     } else if (e.isPlayable()) {
+                        IconButton(onClick = { vm.addToPlayQueue(e) }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Filled.Add, contentDescription = vm.strings.s_addToPlayQueue, tint = PixelYellow)
+                        }
                         IconButton(onClick = { vm.enqueueTrack(e) }, modifier = Modifier.size(38.dp)) {
                             Icon(
                                 if (hasLocal) Icons.Filled.CheckCircle
@@ -1324,7 +1601,14 @@ fun LocalTree(vm: AppViewModel, prefix: String, depth: Int, expandAll: Boolean) 
                         if (t.storage == "cache") runCatching { File(t.cachePath).delete() }
                         vm.setStatus(vm.strings.s_deletedPrefix + t.name)
                     }
-                }) { Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta) }
+                }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta)
+                }
+                if (!isList) {
+                    IconButton(onClick = { vm.addLocalTrackToPlayQueue(t) }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.Add, contentDescription = vm.strings.s_addToPlayQueue, tint = PixelYellow)
+                    }
+                }
             }
             HorizontalDivider(color = Color(0xFF2B1260))
         }
@@ -1453,6 +1737,11 @@ fun LocalSearchResults(vm: AppViewModel, results: List<LocalTrackEntity>) {
                 }
             }, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta)
+            }
+            if (!isList) {
+                IconButton(onClick = { vm.addLocalTrackToPlayQueue(t) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Add, contentDescription = vm.strings.s_addToPlayQueue, tint = PixelYellow)
+                }
             }
         }
         HorizontalDivider(color = Color(0xFF2B1260))
