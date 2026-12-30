@@ -51,7 +51,7 @@ V3. **Theming / color del álbum en toda la pantalla** — `propuesta`
    - Ganancia: cada álbum “suena” a un color. Riesgo: contraste y
      legibilidad; limitar a bordes y acentos, nunca al fondo de texto.
 
-V4. **Ticker animado para títulos largos** — `propuesta` (pedido usuario 30/12/2026)
+V4. **Ticker animado para títulos largos** — `hecha` (validada en teléfono)
    - Cuando el título/tema no cabe, desplazarlo en horizontal animado
      (marquesina) en vez de truncarlo con `…`: PLAY (título grande y
      subtítulo/ruta), mini-reproductor y, si sobra hueco, filas con

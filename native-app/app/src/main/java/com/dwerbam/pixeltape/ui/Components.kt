@@ -17,12 +17,19 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dwerbam.pixeltape.data.displayTitle
 import kotlinx.coroutines.delay
 import kotlin.math.*
 
@@ -338,7 +345,78 @@ fun CassetteView(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Text(title.take(34), color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+        TickerText(displayTitle(title), color = PixelYellow, fontSize = 12.sp, textAlign = TextAlign.Center)
+    }
+}
+
+/** Marquesina: si el texto no cabe, se desplaza en bucle con pausa; si cabe, queda fijo. */
+@Composable
+fun TickerText(
+    text: String,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight = FontWeight.Normal,
+    textAlign: TextAlign = TextAlign.Start
+) {
+    var containerWidthPx by remember(text) { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val style = TextStyle(
+        color = color,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = fontWeight,
+        fontSize = fontSize
+    )
+    val measured = remember(text, fontSize, fontWeight) {
+        measurer.measure(text, style = style, maxLines = 1, softWrap = false)
+    }
+    val textWidthPx = measured.size.width.toFloat()
+    val overflow = containerWidthPx > 0f && textWidthPx > containerWidthPx + 1f
+    val shiftDp = if (overflow) with(density) { (textWidthPx - containerWidthPx).toDp() } else 0.dp
+    val durationMs = if (overflow) (shiftDp.value * 55f).toInt().coerceIn(1400, 16000) else 1
+    val anim = rememberInfiniteTransition(label = "ticker")
+    val offsetFraction by anim.animateFloat(
+        initialValue = 0f,
+        targetValue = if (overflow) 1f else 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = durationMs,
+                delayMillis = if (overflow) 1400 else 0,
+                easing = androidx.compose.animation.core.LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "tickerScroll"
+    )
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .onSizeChanged { if (it.width > 0) containerWidthPx = it.width.toFloat() }
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(with(density) { fontSize.toDp() * 1.35f })) {
+            val shiftPx = -offsetFraction * (textWidthPx - containerWidthPx).coerceAtLeast(0f)
+            val x = when (textAlign) {
+                TextAlign.Center -> if (!overflow) (size.width - textWidthPx) / 2f else shiftPx
+                TextAlign.End -> if (!overflow) size.width - textWidthPx else shiftPx
+                else -> shiftPx
+            }
+            drawText(measurer, text, style = style, topLeft = Offset(x, 0f), maxLines = 1, softWrap = false)
+        }
+        // Medición del contenedor cuando este aún no tiene ancho (primer frame).
+        if (containerWidthPx == 0f) {
+            Text(
+                text,
+                color = color,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = fontWeight,
+                fontSize = fontSize,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.onSizeChanged { containerWidthPx = it.width.toFloat() }
+            )
+        }
     }
 }
 

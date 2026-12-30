@@ -1198,15 +1198,13 @@ fun PixelTapeApp(vm: AppViewModel) {
                                 Column(
                                     Modifier.weight(1f).clickable { vm.tab = Tab.PLAY }.padding(vertical = 4.dp)
                                 ) {
-                                    Text(
-                                        psMini.title,
-                                        color = PixelGreen, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    TickerText(
+                                        displayTitle(psMini.title),
+                                        color = PixelGreen, fontSize = 13.sp
                                     )
-                                    Text(
-                                        psMini.subtitle,
-                                        color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    TickerText(
+                                        displayTitle(psMini.subtitle),
+                                        color = PixelMuted, fontSize = 10.sp
                                     )
                                 }
                                 IconButton(
@@ -1464,10 +1462,10 @@ fun PlayScreen(vm: AppViewModel) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     LedDot(on = ps.isPlaying)
                     Spacer(Modifier.width(10.dp))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(vm.strings.s_nowPlaying, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        Text(ps.title, color = PixelGreen, fontFamily = FontFamily.Monospace, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        if (ps.subtitle.isNotBlank()) Text(ps.subtitle, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        TickerText(displayTitle(ps.title), color = PixelGreen, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        if (ps.subtitle.isNotBlank()) TickerText(displayTitle(ps.subtitle), color = PixelMuted, fontSize = 10.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }
             }
@@ -1577,7 +1575,7 @@ fun PlayScreen(vm: AppViewModel) {
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                entry.name,
+                                entry.name.let { displayTitle(it) },
                                 color = if (isCurrent) PixelGreen else if (isPast) PixelMuted else Color(0xFFE8E6FF),
                                 fontFamily = FontFamily.Monospace, fontSize = 12.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis

@@ -72,3 +72,13 @@ fun fmtTime(sec: Double): String {
     val s = sec.toInt()
     return "%d:%02d".format(s / 60, s % 60)
 }
+
+/** Título para mostrar en el reproductor: sin extensión (.flac, .mp3…) para ahorrar ancho. */
+fun displayTitle(name: String): String {
+    val lower = name.lowercase()
+    val exts = AUDIO_EXTS + PLAYLIST_EXTS
+    val dot = name.lastIndexOf('.')
+    if (dot <= 0 || dot == name.length - 1) return name
+    val ext = lower.substring(dot + 1)
+    return if (ext in exts) name.substring(0, dot) else name
+}
