@@ -89,7 +89,7 @@ R1. **Listas perezosas (solo lo visible en pantalla)** — `hecha` (validada en 
    - Esfuerzo: medio. Ganancia: scroll fluido y arranque en frío con
      bibliotecas grandes.
 
-R2. **Memoizar derivados en recomposición** — `propuesta`
+R2. **Memoizar derivados en recomposición** — `hecha` (validada en teléfono, commit `482d737`)
    - `remember(tracks, vm.localFilter)` para resultados fuzzy y totales
      de carpeta; índice `Set`/`Map` de ids locales para
      `hasLocal`/`inQueue` en EXPLORAR (hoy `any`/`count` por fila).
