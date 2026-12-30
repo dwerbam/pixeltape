@@ -98,6 +98,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     private var restoringSessionMarker = 0L
     private var sessionSaveJob: kotlinx.coroutines.Job? = null
     private val safUriCache = java.util.concurrent.ConcurrentHashMap<String, Uri?>()
+    private val coverListCache = java.util.concurrent.ConcurrentHashMap<String, List<RemoteEntry>>()
     var controller by mutableStateOf<androidx.media3.session.MediaController?>(null)
 
     init {
@@ -401,6 +402,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     }
 
     suspend fun navigate(path: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        coverListCache.clear()
         browsingPath = normalizeRemote(path)
         config.setCurrentPath(browsingPath)
         isLoading = true
@@ -1146,7 +1148,16 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val src = queueEntry?.let { config.sourceById(it.sourceId) } ?: config.activeSource() ?: return@withContext null
         for (dir in listOf(folder, parent, grandparent)) {
             if (dir.isBlank()) continue
-            val listed = runCatching { listSource(src, dir) }.getOrNull() ?: continue
+            val cacheKey = src.id + "|" + dir
+            // Reutiliza el listado ya cargado en EXPLORAR cuando coincide la carpeta.
+            val currentDir = browsingPath.trimEnd('/').ifBlank { "/" }
+            val listed = if (dir == currentDir) {
+                entries.filter { it.remotePath.substringBeforeLast('/') == dir }
+            } else {
+                coverListCache[cacheKey] ?: runCatching { listSource(src, dir) }.getOrNull()?.also {
+                    coverListCache[cacheKey] = it
+                }
+            } ?: continue
             listed.firstOrNull { it.isImage() }?.let { img ->
                 return@withContext img.copy(sourceId = src.id, sourceName = src.label())
             }
@@ -2065,6 +2076,32 @@ fun LocalScreen(vm: AppViewModel) {
     LaunchedEffect(vm.localSearchOpen) {
         if (vm.localSearchOpen) runCatching { focusRequester.requestFocus() }
     }
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 10.dp)) {
+                AnimatedVisibility(
+                    visible = vm.localSearchOpen,
+                    enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(120))
+                ) {
+                    OutlinedTextField(
+                        value = vm.localFilter,
+                        onValueChange = { vm.localFilter = it },
+                        placeholder = { Text(vm.strings.s_searchAlbumSong, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).focusRequester(focusRequester),
+                        textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                        trailingIcon = if (vm.localFilter.isNotBlank()) {
+                            {
+                                IconButton(onClick = { vm.localFilter = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = vm.strings.s_clearSearch, tint = PixelCyan)
+                                }
+                            }
+                        } else null
+                    )
+                }
+            }
+        }
     LazyColumn(
         Modifier.fillMaxSize(),
         state = vm.localListState,
@@ -2074,27 +2111,6 @@ fun LocalScreen(vm: AppViewModel) {
         item(key = "local:search") {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
-        AnimatedVisibility(
-            visible = vm.localSearchOpen,
-            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(120))
-        ) {
-            OutlinedTextField(
-                value = vm.localFilter,
-                onValueChange = { vm.localFilter = it },
-                placeholder = { Text(vm.strings.s_searchAlbumSong, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).focusRequester(focusRequester),
-                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-                trailingIcon = if (vm.localFilter.isNotBlank()) {
-                    {
-                        IconButton(onClick = { vm.localFilter = "" }) {
-                            Icon(Icons.Filled.Close, contentDescription = vm.strings.s_clearSearch, tint = PixelCyan)
-                        }
-                    }
-                } else null
-            )
-        }
         val visibleJobs = vm.jobs.filter { it.status != "cancelled" }.sortedByDescending { it.createdAt }
         if (visibleJobs.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
@@ -2176,6 +2192,7 @@ fun LocalScreen(vm: AppViewModel) {
                 }
             }, color = PixelMagenta)
         }
+    }
     }
 }
 

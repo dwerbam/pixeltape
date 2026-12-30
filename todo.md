@@ -97,7 +97,7 @@ R2. **Memoizar derivados en recomposición** — `hecha` (validada en teléfono,
      para no filtrar `items` por cada job en cada recomposición.
    - Esfuerzo: bajo. Ganancia: menos CPU al teclear en buscadores.
 
-R3. **Carga de portada sin bloquear PLAY** — `propuesta`
+R3. **Carga de portada sin bloquear PLAY** — `hecha` (validada en teléfono, commits `482d737`+push)
    - Hoy la búsqueda de imagen remota lista carpeta y padre por cada
      cambio de tema; reutilizar el listado si la carpeta no cambió y
      limitar concurrencia. Sin cambios de UI.
