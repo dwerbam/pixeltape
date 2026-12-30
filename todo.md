@@ -93,18 +93,20 @@ F4. **Compartir fuente por QR** — `propuesta` · esfuerzo: bajo-medio
      otro usuario de la app.
    - **Contenido del QR**: enlace `pixeltape://source?...` (o JSON
      compacto) con protocolo (WebDAV/SFTP), host/URL, usuario, carpeta
-     inicial y nombre. **Sin contraseña por defecto**: al escanear,
-     la app crea la fuente sin clave y la pide allí; opción explícita
-     “incluir clave” solo si el emisor lo confirma (avisar de que el QR
-     es la credencial).
+     inicial y nombre.
+   - **Al pulsar “Generar QR”**: diálogo previo **“¿Incluir la
+     password?”** — Sin clave (defecto): el receptor crea la fuente y
+     la app le pide la clave allí. Con clave: aviso explícito de que
+     el QR *es* la credencial y confirmación antes de mostrarlo.
    - **Generar**: librería QR ligera en `native-app` y pantalla con el
      QR a pantalla completa, sin datos personales del teléfono.
    - **Recibir**: botón “Escanear QR” en AJUSTES (cámara) + pegar
      enlace manualmente; valida esquema/host y confirma antes de
-     guardar. SFTP por QR: igual, con clave pedida tras escanear.
+     guardar. SFTP por QR: igual, con clave pedida tras escanear si
+     no venía incluida.
    - Ganancia: pasar una fuente a otro móvil sin dictar URL/usuario.
    - Riesgo: fuga accidental de clave si se incluye; mitigar con el
-     aviso y omitiendo la clave por defecto.
+     aviso y el defecto sin clave.
 
 F5. **Podcasts: directorio y buscador de feeds** — `propuesta` (amplía F1, a decidir con el usuario)
    - Para descubrir RSS hace falta directorio: buscador integrado con
@@ -125,6 +127,59 @@ F5. **Podcasts: directorio y buscador de feeds** — `propuesta` (amplía F1, a 
      categorías del directorio por defecto? ¿actualizar feeds al abrir
      (ETag) o con botón “Actualizar” además?
    - Esfuerzo: medio-alto (depende de las decisiones anteriores).
+
+## Inspiración Pocket Casts (referencia usuario: Pocket Casts Android)
+
+Revisado 28/12/2026 (docs públicas, sin cuenta). Ideas **clonables**
+adaptadas a PIXEL TAPE (música propia + podcasts RSS); lo demás, no.
+
+### Clonar / adaptar (propuestas)
+
+P1. **Efectos de reproducción por fuente/tema** — `propuesta` · bajo-medio
+   - Velocidad 0.5x–3x (pasos 0.1x), **recortar silencios** (suave/medio/agresivo)
+     y **boost de volumen**, global y por fuente/carpeta/podcast.
+   - En ExoPlayer: `setPlaybackSpeed` + `AudioProcessor` (silencios requiere
+     paso de audio; si complica el streaming, aplicar solo a LOCAL).
+   - Útil también para audiolibros/charlas en LOCAL, no solo podcasts.
+
+P2. **Sleep timer** — `propuesta` · bajo
+   - Pausar tras X minutos, al terminar el tema/episodio o tras N temas.
+   - Simple con un temporizador sobre la cola; sin tocar el servicio.
+
+P3. **Bookmarks por posición** — `propuesta` · bajo-medio
+   - Marcar instantes (“guardar este momento”) con nota opcional;
+     lista en PLAY/EXPLORAR y salto directo. Tabla `bookmarks`
+     (mediaId/ruta, posición ms, nota, fecha).
+   - En Pocket Casts es de pago (Plus); aquí sería local y simple.
+
+P4. **Salto ±30s/±10s y skip intro/outro por fuente** — `propuesta` · bajo
+   - Botones de salto configurable (p. ej. −10s/+30s) junto a prev/next
+     y “saltar primeros/últimos X s” por carpeta, fuente o podcast.
+   - Barato: seek relativo + offset al empezar cada MediaItem.
+
+P5. **Capítulos** — `propuesta` · medio (solo podcasts)
+   - Leer capítulos del feed (Podcasting 2.0 / ID3) y navegar/saltar
+     entre ellos en PLAY, con mini-lista. Sin capítulos: invisible.
+   - Depende de F1 (podcasts); en música propia, inútil salvo MP3 con
+     capítulos embebidos (raro).
+
+P6. **Smart Playlists / filtros guardados** — `propuesta` · medio
+   - Listas con reglas (no vistas, <25 min, por fuente/carpeta, favoritas)
+     que se rellenan solas; “Reproducir todo” y auto-descarga opcional
+     de lo primero de la lista (como los filtros de Pocket Casts).
+   - Encaja con F2 (recientes) y F3 (filtros de EXPLORAR/LOCAL).
+
+P7. **Descubrir/directorio** — cubierto por F5 (iTunes/gpodder/curado),
+   sin el buscador propietario ni cuenta de Pocket Casts.
+
+### No clonar
+
+- Cuenta/sync en la nube, multi-dispositivo y almacenamiento en la nube
+  de Pocket Casts: PIXEL TAPE es local-first (WebDAV/SFTP propios).
+- Transcripciones automáticas/VTT y clips para compartir: esfuerzo alto,
+  valor bajo aquí (sí se anotan *bookmarks* locales P3).
+- Temas/iconos de pago, Wear OS/watch apps, Chromecast/AirPlay:
+  fuera de alcance; el look retro ya es la identidad.
 
 ## Orden sugerido (a confirmar)
 
