@@ -1056,6 +1056,72 @@ fun PixelTapeApp(vm: AppViewModel) {
     Scaffold(
         containerColor = PixelBg,
         bottomBar = {
+            Column(Modifier.fillMaxWidth().background(Color(0xFF12041F))) {
+                val psMini by PlayerState.state.collectAsState()
+                val showMini = vm.tab != Tab.PLAY && vm.upNextEntries.isNotEmpty() &&
+                    psMini.subtitle.isNotBlank() && !psMini.subtitle.contains(vm.strings.s_noCassette)
+                AnimatedVisibility(
+                    visible = showMini,
+                    enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
+                    exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 }
+                ) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        PixelFrame(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), border = PixelCyan) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LedDot(on = psMini.isPlaying, size = 10.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Column(
+                                    Modifier.weight(1f).clickable { vm.tab = Tab.PLAY }.padding(vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        psMini.title,
+                                        color = PixelGreen, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        psMini.subtitle,
+                                        color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { vm.togglePlayPause() },
+                                    modifier = Modifier.padding(start = 4.dp).size(48.dp)
+                                        .background(PixelMagenta).border(2.dp, Color.Black)
+                                ) {
+                                    Icon(
+                                        if (psMini.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (psMini.isPlaying) vm.strings.s_pauseBtn else vm.strings.s_playNow,
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { vm.nextTrack(true) },
+                                    modifier = Modifier.padding(start = 6.dp).size(48.dp)
+                                        .background(PixelCyan).border(2.dp, Color.Black)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.SkipNext,
+                                        contentDescription = vm.strings.s_playNext,
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = {
+                                    if (psMini.durationMs > 0) (psMini.positionMs.toFloat() / psMini.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(6.dp),
+                                color = PixelCyan, trackColor = Color(0xFF0A0518)
+                            )
+                        }
+                    }
+                }
             NavigationBar(containerColor = Color(0xFF12041F)) {
                 val pending = vm.pendingCount()
                 NavigationBarItem(
@@ -1091,6 +1157,7 @@ fun PixelTapeApp(vm: AppViewModel) {
                     label = { Text(vm.strings.s_tabSettings, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(indicatorColor = Color.Transparent)
                 )
+            }
             }
         }
     ) { padding ->

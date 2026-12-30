@@ -5,7 +5,7 @@
 
 ## Usabilidad (aprobadas el 28/12/2026)
 
-1. **Acciones rápidas de cola** — `aprobada`
+1. **Acciones rápidas de cola** — `hecha` (`aa8574b`, validada en teléfono)
    - Menú al mantener pulsado un tema: Reproducir ahora / Reproducir a
      continuación / Añadir a la cola / Descargar.
    - Acción “Reproducir a continuación” (además del actual “+ al final”).
@@ -13,7 +13,7 @@
      (ignorar imágenes y listas `.m3u`).
    - Esfuerzo: medio-bajo.
 
-2. **Mini-reproductor global** — `aprobada`
+2. **Mini-reproductor global** — `hecha` (validada en teléfono)
    - Barra compacta sobre la navegación inferior en EXPLORAR/LOCAL/AJUSTES:
      portada/título, pausar/reanudar, siguiente, toque → PLAY.
    - Coordinar con la barra flotante de descargas existente.
@@ -50,6 +50,14 @@ V3. **Theming / color del álbum en toda la pantalla** — `propuesta`
      existente) y aplicarlos a bordes/acento de PLAY y del mini-reproductor.
    - Ganancia: cada álbum “suena” a un color. Riesgo: contraste y
      legibilidad; limitar a bordes y acentos, nunca al fondo de texto.
+
+V4. **Ticker animado para títulos largos** — `propuesta` (pedido usuario 30/12/2026)
+   - Cuando el título/tema no cabe, desplazarlo en horizontal animado
+     (marquesina) en vez de truncarlo con `…`: PLAY (título grande y
+     subtítulo/ruta), mini-reproductor y, si sobra hueco, filas con
+     nombres muy largos. Pausa entre vueltas, respeta el scroll guardado
+     (sin saltos al cambiar de tab) y no anima si cabe.
+   - Esfuerzo: bajo-medio.
 
 ## Funcionales (propuestas — revisar)
 
