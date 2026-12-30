@@ -71,6 +71,8 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var jobs by mutableStateOf<List<DlJobEntity>>(emptyList())
     var items by mutableStateOf<List<DlItemEntity>>(emptyList())
     var localPath by mutableStateOf("/")
+    var localOpenFolders by mutableStateOf<Set<String>>(emptySet())
+    var playScopePrompt by mutableStateOf<PlayScopeRequest?>(null)
     var localFilter by mutableStateOf("")
     var exploreSearchOpen by mutableStateOf(false)
     var localSearchOpen by mutableStateOf(false)
@@ -311,6 +313,19 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         object Local : PendingPlay()
         data class Items(val items: List<androidx.media3.common.MediaItem>, val index: Int) : PendingPlay()
         data class StartEntries(val entries: List<RemoteEntry>, val index: Int, val positionMs: Long = 0L, val paused: Boolean = false) : PendingPlay()
+    }
+
+    sealed interface PlayScopeRequest {
+        val title: String
+        val albumCount: Int
+        data class Local(val track: LocalTrackEntity, val list: List<LocalTrackEntity>, val index: Int) : PlayScopeRequest {
+            override val title: String get() = track.name
+            override val albumCount: Int get() = list.count { it.ext.lowercase() !in PLAYLIST_EXTS }
+        }
+        data class Remote(val entry: RemoteEntry, val list: List<RemoteEntry>, val index: Int) : PlayScopeRequest {
+            override val title: String get() = entry.name
+            override val albumCount: Int get() = list.size
+        }
     }
     @Volatile private var pendingPlay: PendingPlay? = null
 
@@ -749,11 +764,50 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             }
             return
         }
-        val list = entries.filter { it.isAudio() }
-        val idx = list.indexOfFirst { it.sourceId == entry.sourceId && it.remotePath == entry.remotePath }.let { if (it < 0) 0 else it }
-        if (list.isEmpty()) startQueueMerged(listOf(entry), 0, replace = upNextEntries.isEmpty()) else startQueueMerged(list, idx, replace = upNextEntries.isEmpty())
-        tab = Tab.PLAY
+        promptPlayRemote(entry)
     }
+
+    private fun promptPlayRemote(entry: RemoteEntry) {
+        val list = entries.filter { it.isAudio() }
+        if (list.size <= 1) {
+            startQueueMerged(listOf(entry), 0, replace = upNextEntries.isEmpty())
+            tab = Tab.PLAY
+            return
+        }
+        val idx = list.indexOfFirst { it.sourceId == entry.sourceId && it.remotePath == entry.remotePath }.let { if (it < 0) 0 else it }
+        playScopePrompt = PlayScopeRequest.Remote(entry, list, idx)
+    }
+
+    private fun promptPlayLocal(t: LocalTrackEntity) {
+        val folder = trackFolder(t)
+        val list = tracks.filter { trackFolder(it) == folder }
+            .sortedBy { it.remotePath.lowercase() }
+        val audioCount = list.count { it.ext.lowercase() !in PLAYLIST_EXTS }
+        if (audioCount <= 1) {
+            playLocalList(listOf(t), 0)
+            return
+        }
+        val idx = list.indexOfFirst { it.id == t.id }
+        playScopePrompt = PlayScopeRequest.Local(t, list, if (idx < 0) 0 else idx)
+    }
+
+    fun confirmPlayScope(wholeAlbum: Boolean) {
+        val req = playScopePrompt ?: return
+        playScopePrompt = null
+        when (req) {
+            is PlayScopeRequest.Local -> {
+                if (wholeAlbum) playLocalList(req.list, req.index)
+                else playLocalList(listOf(req.track), 0)
+            }
+            is PlayScopeRequest.Remote -> {
+                if (wholeAlbum) startQueueMerged(req.list, req.index, replace = upNextEntries.isEmpty())
+                else startQueueMerged(listOf(req.entry), 0, replace = upNextEntries.isEmpty())
+                tab = Tab.PLAY
+            }
+        }
+    }
+
+    fun dismissPlayScope() { playScopePrompt = null }
 
     fun playQueueAt(idx: Int) {
         if (upNextEntries.isNotEmpty()) { jumpToQueueIndex(idx); return }
@@ -791,11 +845,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
 
     fun playLocalTrack(t: LocalTrackEntity) {
         if (t.ext.lowercase() in PLAYLIST_EXTS) { scope.launch { playPlaylistLocal(t) }; return }
-        val folder = trackFolder(t)
-        val list = tracks.filter { trackFolder(it) == folder }
-            .sortedBy { it.remotePath.lowercase() }
-        val idx = list.indexOfFirst { it.id == t.id }
-        playLocalList(list, if (idx < 0) 0 else idx)
+        promptPlayLocal(t)
     }
 
     fun playLocalList(list: List<LocalTrackEntity>, start: Int) {
@@ -1212,6 +1262,37 @@ fun PixelTapeApp(vm: AppViewModel) {
                 TextButton(onClick = { vm.certChallenge = null; showCertDialog = false }) { Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace) }
             },
             containerColor = PixelPanel
+        )
+    }
+
+    vm.playScopePrompt?.let { req ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissPlayScope() },
+            containerColor = PixelPanel,
+            title = { Text(vm.strings.s_playScopeTitle, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 14.sp) },
+            text = {
+                Column {
+                    Text(
+                        displayTitle(req.title),
+                        color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    PixelButton(vm.strings.s_playOnlySong, { vm.confirmPlayScope(false) }, Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                    PixelButton(
+                        vm.strings.s_playWholeAlbum + " · " + req.albumCount,
+                        { vm.confirmPlayScope(true) },
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        color = PixelMagenta
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { vm.dismissPlayScope() }) {
+                    Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace)
+                }
+            }
         )
     }
 
@@ -2038,10 +2119,10 @@ fun LocalScreen(vm: AppViewModel) {
                 }
             }
         } else if (vm.tracks.isNotEmpty()) {
-            val flat = flattenLocalTree(vm.tracks, vm.localPath)
+            val flat = flattenLocalTree(vm.tracks, vm.localPath, vm.localOpenFolders)
             items(flat, key = { it.lazyKey }) { row ->
                 when (row) {
-                    is LocalFlatRow.Folder -> LocalFolderRow(vm, row.path, row.name, row.depth, row.sub)
+                    is LocalFlatRow.Folder -> LocalFolderRow(vm, row.path, row.name, row.depth, row.sub, row.open, row.hasDirect)
                     is LocalFlatRow.Track -> LocalTrackRow(vm, row.track, row.depth)
                 }
             }
@@ -2060,7 +2141,7 @@ fun LocalScreen(vm: AppViewModel) {
 
 sealed interface LocalFlatRow {
     val lazyKey: String
-    data class Folder(val path: String, val name: String, val depth: Int, val sub: List<LocalTrackEntity>) : LocalFlatRow {
+    data class Folder(val path: String, val name: String, val depth: Int, val sub: List<LocalTrackEntity>, val open: Boolean, val hasDirect: Boolean) : LocalFlatRow {
         override val lazyKey: String get() = "d:$path"
     }
     data class Track(val track: LocalTrackEntity, val depth: Int) : LocalFlatRow {
@@ -2068,7 +2149,7 @@ sealed interface LocalFlatRow {
     }
 }
 
-fun flattenLocalTree(tracks: List<LocalTrackEntity>, prefix: String): List<LocalFlatRow> {
+fun flattenLocalTree(tracks: List<LocalTrackEntity>, prefix: String, openFolders: Set<String>): List<LocalFlatRow> {
     val out = mutableListOf<LocalFlatRow>()
     fun walk(pfx: String, depth: Int) {
         val pre = if (pfx == "/") "/" else "$pfx/"
@@ -2081,8 +2162,10 @@ fun flattenLocalTree(tracks: List<LocalTrackEntity>, prefix: String): List<Local
         for (d in dirs) {
             val path = (if (pfx == "/") "" else pfx) + "/" + d
             val sub = tracks.filter { it.remotePath == path || it.remotePath.startsWith("$path/") }
-            out.add(LocalFlatRow.Folder(path, d, depth, sub))
-            walk(path, depth + 1)
+            val hasDirect = sub.any { trackFolderOf(it.remotePath) == path }
+            val isOpen = path in openFolders
+            out.add(LocalFlatRow.Folder(path, d, depth, sub, isOpen, hasDirect))
+            if (isOpen) walk(path, depth + 1)
         }
         val direct = inPrefix.filter { trackFolderOf(it.remotePath) == pfx }.sortedBy { it.name.lowercase() }
         for (t in direct) out.add(LocalFlatRow.Track(t, depth))
@@ -2093,44 +2176,61 @@ fun flattenLocalTree(tracks: List<LocalTrackEntity>, prefix: String): List<Local
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun LocalFolderRow(vm: AppViewModel, path: String, d: String, depth: Int, sub: List<LocalTrackEntity>) {
+fun LocalFolderRow(vm: AppViewModel, path: String, d: String, depth: Int, sub: List<LocalTrackEntity>, open: Boolean = false, hasDirect: Boolean = false) {
     var folderMenu by remember(path) { mutableStateOf(false) }
-    Row(
+    fun toggleOpen() {
+        vm.localOpenFolders = if (path in vm.localOpenFolders) vm.localOpenFolders - path else vm.localOpenFolders + path
+    }
+    Column(
         Modifier.fillMaxWidth()
-            .padding(start = (depth * 14).dp, top = 5.dp, bottom = 5.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .clickable { toggleOpen() }
+            .padding(start = (depth * 14).dp, top = 5.dp, bottom = 5.dp)
     ) {
-        Text("📁 ", fontFamily = FontFamily.Monospace)
-        Text(
-            d, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).clickable { vm.localPath = path }
-        )
-        Text("${sub.size} · ${fmtSize(sub.sumOf { it.size })}", color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-        IconButton(
-            onClick = {
-                val sorted = sub.sortedBy { it.remotePath.lowercase() }
-                vm.playLocalList(sorted, 0)
-            },
-            modifier = Modifier.padding(start = 4.dp).size(36.dp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (open) "▾ " else "▸ ", color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            Text("📁 ", fontFamily = FontFamily.Monospace)
+            Text(
+                d, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = vm.strings.s_playFolder, tint = PixelCyan)
-        }
-        Box {
-            IconButton(onClick = { folderMenu = true }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
+            Text(
+                "${sub.size} · ${fmtSize(sub.sumOf { it.size })}",
+                color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = {
+                    val sorted = sub.sortedBy { it.remotePath.lowercase() }
+                    vm.playLocalList(sorted, 0)
+                },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = vm.strings.s_playFolder, tint = PixelCyan)
             }
-            LocalFolderActionsMenu(vm, path, d, folderMenu) { folderMenu = false }
-        }
-        IconButton(onClick = { vm.addLocalFolderToPlayQueue(path, d) }, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Filled.PlaylistAdd, contentDescription = vm.strings.s_folderToQueue, tint = PixelYellow)
-        }
-        PixelButton("🗑", {
-            vm.scopeLaunch {
-                for (t in sub) vm.config.dao.deleteTrack(t.id)
-                vm.setStatus(vm.strings.s_folderDeletedPrefix + path)
+            Box {
+                IconButton(onClick = { folderMenu = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
+                }
+                LocalFolderActionsMenu(vm, path, d, folderMenu) { folderMenu = false }
             }
-        }, Modifier.padding(start = 4.dp), color = PixelMagenta)
+            IconButton(onClick = { vm.addLocalFolderToPlayQueue(path, d) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.PlaylistAdd, contentDescription = vm.strings.s_folderToQueue, tint = PixelYellow)
+            }
+            IconButton(onClick = {
+                vm.scopeLaunch {
+                    for (t in sub) vm.config.dao.deleteTrack(t.id)
+                    vm.setStatus(vm.strings.s_folderDeletedPrefix + path)
+                }
+            }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta)
+            }
+        }
     }
 }
 

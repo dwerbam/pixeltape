@@ -61,6 +61,18 @@ V4. **Ticker animado para títulos largos** — `hecha` (validada en teléfono)
 
 ## Rendimiento (revisado 30/12/2026)
 
+U1. **Carpetas cerradas en LOCAL + fila en dos líneas** — `hecha` (validada en teléfono)
+   - LOCAL arranca con carpetas de primer nivel cerradas (`▸`); toque en la
+     fila para desplegar/replegar. La búsqueda fuzzy sigue plana (resultados
+     directos sin desplegar).
+   - Fila de carpeta: título completo arriba; debajo `n · tamaño` a la
+     izquierda y ▶ ⋮ ≣+ 🗑 a la derecha. Borrar carpeta usa el mismo icono
+     `Delete` que los ficheros (sin botón rosa grande).
+   - Al tocar una canción (LOCAL y EXPLORAR) se pregunta el alcance:
+     “🎧 Solo esta canción” / “💿 Álbum completo · N” / Cancelar. Con 1 tema
+     en la carpeta reproduce directo. Los menús ⋮ no preguntan.
+   - Esfuerzo: bajo-medio.
+
 R1. **Listas perezosas (solo lo visible en pantalla)** — `hecha` (validada en teléfono)
    - **EXPLORAR ya está bien**: usa `LazyColumn` con `key` por
      `sourceId|remotePath` (solo compone las filas visibles). No tocar.

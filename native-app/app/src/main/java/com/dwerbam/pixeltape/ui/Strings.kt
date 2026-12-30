@@ -136,6 +136,9 @@ class Strings(val lang: AppLang) {
     val s_sftpNote get() = pick(lang, "Direct SFTP (no bridge). Requires JSch in the APK.", "SFTP directo (sin puente). Requiere JSch en el APK.", "SFTP diretto (senza bridge). Richiede JSch nell'APK.", "SFTP direct (sans pont). Nécessite JSch dans l'APK.", "Direktes SFTP (ohne Bridge). Erfordert JSch in der APK.", "SFTP direto (sem ponte). Requer JSch no APK.")
     val s_saveBtn get() = pick(lang, "SAVE", "GUARDAR", "SALVA", "ENREGISTRER", "SPEICHERN", "SALVAR")
     val s_cancelBtn get() = pick(lang, "CANCEL", "CANCELAR", "ANNULLA", "ANNULER", "ABBRECHEN", "CANCELAR")
+    val s_playScopeTitle get() = pick(lang, "Play what?", "¿Qué reproducir?", "Cosa riprodurre?", "Que lire ?", "Was abspielen?", "O que reproduzir?")
+    val s_playOnlySong get() = pick(lang, "🎧 This song only", "🎧 Solo esta canción", "🎧 Solo questo brano", "🎧 Ce titre seulement", "🎧 Nur dieser Titel", "🎧 Só esta música")
+    val s_playWholeAlbum get() = pick(lang, "💿 Whole album", "💿 Álbum completo", "💿 Album intero", "💿 Album entier", "💿 Ganzes Album", "💿 Álbum completo")
     val s_language get() = pick(lang, "LANGUAGE", "IDIOMA", "LINGUA", "LANGUE", "SPRACHE", "IDIOMA")
 
     val s_certTitle get() = pick(lang, "🔒 Unverified certificate", "🔒 Certificado no verificado", "🔒 Certificato non verificato", "🔒 Certificat non vérifié", "🔒 Nicht verifiziertes Zertifikat", "🔒 Certificado não verificado")
