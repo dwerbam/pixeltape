@@ -28,7 +28,7 @@
 
 ## Visuales (propuestas — revisar)
 
-V1. **Portadas en filas de EXPLORAR/LOCAL** — `propuesta`
+V1. **Portadas en filas de EXPLORAR/LOCAL** — `descartada` (28/12/2026, no convence)
    - Miniatura cuadrada a la izquierda de cada carpeta/álbum cuando
      haya `folder.jpg`/`cover.*` (sin descargar carpetas enteras solo
      para la miniatura: perezoso con caché en disco).
@@ -36,6 +36,8 @@ V1. **Portadas en filas de EXPLORAR/LOCAL** — `propuesta`
      vez del icono de disco genérico.
    - Ganancia: se reconoce el álbum sin abrirlo. Riesgo: rendimiento
      y datos si se precarga todo; mitigar con caché + carga visible.
+   - Decisión: no implementar por ahora; la portada ya sale al entrar
+     en la carpeta y en PLAY.
 
 V2. **Modo “deck” en PLAY: cassette o portada a pantalla casi completa** — `propuesta`
    - Alternar con un toque entre cassette y portada grande centrada,
@@ -86,8 +88,47 @@ F3. **Filtros y ordenación en EXPLORAR/LOCAL** — `propuesta` · esfuerzo: baj
      (audio/lista/carpeta/imagen), persistido por pestaña.
    - Ganancia: bibliotecas grandes sin abrir cada carpeta a mano.
 
+F4. **Compartir fuente por QR** — `propuesta` · esfuerzo: bajo-medio
+   - Cada SOURCE en AJUSTES muestra un QR para compartir el enlace con
+     otro usuario de la app.
+   - **Contenido del QR**: enlace `pixeltape://source?...` (o JSON
+     compacto) con protocolo (WebDAV/SFTP), host/URL, usuario, carpeta
+     inicial y nombre. **Sin contraseña por defecto**: al escanear,
+     la app crea la fuente sin clave y la pide allí; opción explícita
+     “incluir clave” solo si el emisor lo confirma (avisar de que el QR
+     es la credencial).
+   - **Generar**: librería QR ligera en `native-app` y pantalla con el
+     QR a pantalla completa, sin datos personales del teléfono.
+   - **Recibir**: botón “Escanear QR” en AJUSTES (cámara) + pegar
+     enlace manualmente; valida esquema/host y confirma antes de
+     guardar. SFTP por QR: igual, con clave pedida tras escanear.
+   - Ganancia: pasar una fuente a otro móvil sin dictar URL/usuario.
+   - Riesgo: fuga accidental de clave si se incluye; mitigar con el
+     aviso y omitiendo la clave por defecto.
+
+F5. **Podcasts: directorio y buscador de feeds** — `propuesta` (amplía F1, a decidir con el usuario)
+   - Para descubrir RSS hace falta directorio: buscador integrado con
+     un índice curado (sin cuenta) + búsqueda por URL directa.
+   - **Fuentes de índice a evaluar** (sin scraping de plataformas
+     cerradas): **iTunes Search API** de Apple (pública, devuelve
+     `feedUrl`, artista y artwork; sin clave) como buscador principal;
+     **gpodder.net** (índice abierto de podcasts, admite búsqueda y
+     categorías) como complementario; lista curada propia en el repo
+     (JSON versionado) para “destacados” sin depender de red.
+   - **Flujo**: buscar → resultados (título, autor, artwork, nº episodios
+     aprox.) → “Añadir” = suscribir feed (tabla `podcast_feeds`) →
+     X episodios en EXPLORAR/Podcasts como en F1 (streaming, `+` cola,
+     ⬇ offline). Añadir por URL pegada sigue disponible para feeds
+     fuera del índice.
+   - **Decisiones pendientes**: ¿5ª tab “PODCASTS” o bloque dentro de
+     EXPLORAR? ¿índice solo iTunes o también gpodder/curado? ¿idioma/
+     categorías del directorio por defecto? ¿actualizar feeds al abrir
+     (ETag) o con botón “Actualizar” además?
+   - Esfuerzo: medio-alto (depende de las decisiones anteriores).
+
 ## Orden sugerido (a confirmar)
 
 1. Usabilidad 1 (acciones de cola) → 2 (mini-reproductor) → 3 (sesión).
-2. Visual V1 (miniaturas) si se acepta el coste de caché.
-3. Podcasts (F1) como bloque independiente, tras decidir persistencia.
+2. F4 (QR por fuente): bajo-medio, independiente y de alto valor al compartir.
+3. Podcasts F1+F5 como bloque independiente, tras decidir persistencia
+   y directorio/buscador de feeds. V1 descartada.
