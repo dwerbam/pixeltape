@@ -54,7 +54,7 @@ object PlayerState {
     val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
     fun publish(p: Player, title: String = _state.value.title, subtitle: String = _state.value.subtitle) {
-        _state.value = PlaybackState(
+        val next = PlaybackState(
             isPlaying = p.isPlaying,
             positionMs = if (p.duration > 0) p.currentPosition else 0L,
             durationMs = if (p.duration > 0) p.duration else 0L,
@@ -65,15 +65,18 @@ object PlayerState {
             audioLevel = _state.value.audioLevel,
             visualizerReal = _state.value.visualizerReal
         )
+        if (next != _state.value) _state.value = next
     }
     fun publishLevel(level: Float, real: Boolean = true) {
-        _state.value = _state.value.copy(
+        val next = _state.value.copy(
             audioLevel = level.coerceIn(0f, 1f),
             visualizerReal = real
         )
+        if (next != _state.value) _state.value = next
     }
     fun publishVisualizerUnavailable() {
-        _state.value = _state.value.copy(audioLevel = 0f, visualizerReal = false)
+        val next = _state.value.copy(audioLevel = 0f, visualizerReal = false)
+        if (next != _state.value) _state.value = next
     }
 }
 

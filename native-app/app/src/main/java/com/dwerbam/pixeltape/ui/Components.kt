@@ -57,7 +57,7 @@ fun PixelFrame(modifier: Modifier = Modifier, border: Color = PixelCyan, content
     )
 }
 
-/** EQ fijo. realLevel!=null solo con señal real; si no, animación. */
+/** EQ fijo. realLevel!=null solo con señal real; si no, animación solo al reproducir. */
 @Composable
 fun EqBars(playing: Boolean, realLevel: Float? = null, modifier: Modifier = Modifier) {
     val bars = remember { List(12) { 0.35f + kotlin.random.Random.nextFloat() * 0.65f } }
@@ -68,16 +68,21 @@ fun EqBars(playing: Boolean, realLevel: Float? = null, modifier: Modifier = Modi
         verticalAlignment = Alignment.Bottom
     ) {
         bars.forEachIndexed { i, base ->
-            val phase = rememberInfiniteTransition(label = "eq$i")
-            val anim by phase.animateFloat(
-                initialValue = if (playing) base * 0.4f else 0.25f,
-                targetValue = if (playing) base else 0.25f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(480 + i * 37, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "eqv$i"
-            )
+            val anim = if (playing) {
+                val phase = rememberInfiniteTransition(label = "eq$i")
+                val value by phase.animateFloat(
+                    initialValue = base * 0.4f,
+                    targetValue = base,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(480 + i * 37, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "eqv$i"
+                )
+                value
+            } else {
+                0.25f
+            }
             val frac = if (realLevel != null && playing) {
                 val wave = (0.55f + 0.45f * ((i * 37) % 10) / 10f)
                 val level = realLevel.coerceIn(0.05f, 1f)
@@ -101,16 +106,20 @@ fun EqBars(playing: Boolean, realLevel: Float? = null, modifier: Modifier = Modi
 
 @Composable
 fun LedDot(on: Boolean, size: androidx.compose.ui.unit.Dp = 12.dp) {
+    if (!on) {
+        Box(Modifier.size(size).background(Color(0xFF3A2780)))
+        return
+    }
     val transition = rememberInfiniteTransition(label = "led")
     val alpha by transition.animateFloat(
-        initialValue = if (on) 0.55f else 1f,
-        targetValue = if (on) 1f else 1f,
+        initialValue = 0.55f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
         label = "ledpulse"
     )
     Box(
         Modifier.size(size)
-            .background(if (on) PixelGreen.copy(alpha = alpha) else Color(0xFF3A2780))
+            .background(PixelGreen.copy(alpha = alpha))
     )
 }
 
@@ -220,11 +229,14 @@ fun CassetteView(
     val identity = remember(albumKey) { cassetteIdentityFor(albumKey) }
     var angleL by remember(albumKey) { mutableFloatStateOf(0f) }
     var angleR by remember(albumKey) { mutableFloatStateOf(0f) }
-    LaunchedEffect(playing, progress) {
+    val progressState = remember { mutableFloatStateOf(progress) }
+    progressState.value = progress
+    LaunchedEffect(playing, albumKey) {
         if (!playing) return@LaunchedEffect
         while (true) {
-            val rL = 13f + 31f * (1f - progress.coerceIn(0f, 1f))
-            val rR = 13f + 31f * progress.coerceIn(0f, 1f)
+            val p = progressState.value.coerceIn(0f, 1f)
+            val rL = 13f + 31f * (1f - p)
+            val rR = 13f + 31f * p
             angleL += (150f / max(rL, 12f)) * 1.15f
             angleR += (150f / max(rR, 12f)) * 1.15f
             delay(16)

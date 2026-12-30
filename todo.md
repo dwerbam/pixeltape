@@ -59,6 +59,38 @@ V4. **Ticker animado para títulos largos** — `hecha` (validada en teléfono)
      (sin saltos al cambiar de tab) y no anima si cabe.
    - Esfuerzo: bajo-medio.
 
+## Rendimiento (revisado 30/12/2026)
+
+R1. **Listas perezosas (solo lo visible en pantalla)** — `hecha` (validada en teléfono)
+   - **EXPLORAR ya está bien**: usa `LazyColumn` con `key` por
+     `sourceId|remotePath` (solo compone las filas visibles). No tocar.
+   - **LOCAL sí compone todo**: árbol recursivo y resultados de búsqueda
+     dentro de `verticalScroll` (en el teléfono: 268 pistas). Cada filtro
+     por carpeta recorre la lista completa en cada recomposición.
+   - **UP NEXT también**: `forEachIndexed` dentro de `verticalScroll`
+     en PLAY; con colas de álbumes enteros compone cientos de filas.
+   - Plan: aplanar LOCAL a una sola `LazyColumn` (`key` por id, filas
+     carpeta/pista como tipos de item, con estado de expansión) y dejar
+     UP NEXT como bloque perezoso dentro de PLAY, o como `LazyColumn`
+     anidada de altura fija. Conservar el scroll restaurado (hoy es
+     `ScrollState`; pasaría a `LazyListState`).
+   - Esfuerzo: medio. Ganancia: scroll fluido y arranque en frío con
+     bibliotecas grandes.
+
+R2. **Memoizar derivados en recomposición** — `propuesta`
+   - `remember(tracks, vm.localFilter)` para resultados fuzzy y totales
+     de carpeta; índice `Set`/`Map` de ids locales para
+     `hasLocal`/`inQueue` en EXPLORAR (hoy `any`/`count` por fila).
+   - Cachear por trabajo (label+done+total+pct) en el panel de descargas
+     para no filtrar `items` por cada job en cada recomposición.
+   - Esfuerzo: bajo. Ganancia: menos CPU al teclear en buscadores.
+
+R3. **Carga de portada sin bloquear PLAY** — `propuesta`
+   - Hoy la búsqueda de imagen remota lista carpeta y padre por cada
+     cambio de tema; reutilizar el listado si la carpeta no cambió y
+     limitar concurrencia. Sin cambios de UI.
+   - Esfuerzo: bajo.
+
 ## Funcionales (propuestas — revisar)
 
 F1. **Podcasts (RSS)** — `propuesta` · esfuerzo: medio-alto

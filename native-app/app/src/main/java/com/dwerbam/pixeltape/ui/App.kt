@@ -15,6 +15,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -84,14 +85,17 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var localIndex by mutableStateOf(-1)
     var playbackSource by mutableStateOf("remote")
     var upNextEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
-    val playScrollState = androidx.compose.foundation.ScrollState(0)
-    val localScrollState = androidx.compose.foundation.ScrollState(0)
+    val playListState = androidx.compose.foundation.lazy.LazyListState()
+    val localListState = androidx.compose.foundation.lazy.LazyListState()
     val settingsScrollState = androidx.compose.foundation.ScrollState(0)
     val exploreListState = androidx.compose.foundation.lazy.LazyListState()
     val exploreHeaderScrollState = androidx.compose.foundation.ScrollState(0)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var restoringSessionMarker = 0L
+    private var sessionSaveJob: kotlinx.coroutines.Job? = null
+    private val safUriCache = java.util.concurrent.ConcurrentHashMap<String, Uri?>()
     var controller by mutableStateOf<androidx.media3.session.MediaController?>(null)
 
     init {
@@ -122,14 +126,27 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         scope.launch {
             snapshotFlow {
                 listOf<Any?>(tab, upNextEntries.size, queueIndex, shuffle, repeat,
-                    playScrollState.value, localScrollState.value, settingsScrollState.value,
+                    playListState.firstVisibleItemIndex, playListState.firstVisibleItemScrollOffset,
+                    localListState.firstVisibleItemIndex, localListState.firstVisibleItemScrollOffset,
+                    settingsScrollState.value,
                     exploreListState.firstVisibleItemIndex, exploreListState.firstVisibleItemScrollOffset,
                     exploreHeaderScrollState.value)
-            }.collect { saveSessionQuiet() }
+            }.collect { scheduleSessionSave() }
+        }
+    }
+
+    private fun scheduleSessionSave() {
+        if (restoringSessionMarker != 0L) return
+        if (upNextEntries.isEmpty() && tab == Tab.PLAY) return
+        sessionSaveJob?.cancel()
+        sessionSaveJob = scope.launch {
+            delay(600)
+            saveSessionQuiet()
         }
     }
 
     private fun saveSessionQuiet() {
+        if (restoringSessionMarker != 0L) return
         if (upNextEntries.isEmpty() && tab == Tab.PLAY) return
         runCatching { saveSession() }
     }
@@ -147,8 +164,10 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             root.put("positionMs", pos)
             root.put("shuffle", shuffle)
             root.put("repeat", repeat)
-            root.put("playScroll", playScrollState.value)
-            root.put("localScroll", localScrollState.value)
+            root.put("playScroll", playListState.firstVisibleItemIndex)
+            root.put("playScrollOffset", playListState.firstVisibleItemScrollOffset)
+            root.put("localScroll", localListState.firstVisibleItemIndex)
+            root.put("localScrollOffset", localListState.firstVisibleItemScrollOffset)
             root.put("settingsScroll", settingsScrollState.value)
             root.put("exploreIndex", exploreListState.firstVisibleItemIndex)
             root.put("exploreOffset", exploreListState.firstVisibleItemScrollOffset)
@@ -174,7 +193,10 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     private fun restoreSessionIfAny() {
         val raw = config.sessionJson
         if (raw.isBlank() || upNextEntries.isNotEmpty()) return
-        runCatching {
+        val restoreMarker = System.nanoTime()
+        restoringSessionMarker = restoreMarker
+        try {
+            runCatching {
             val root = org.json.JSONObject(raw)
             val arr = root.optJSONArray("queue") ?: return
             val list = mutableListOf<RemoteEntry>()
@@ -200,17 +222,21 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             repeat = root.optInt("repeat", 0)
             tab = runCatching { Tab.valueOf(root.optString("tab", "PLAY")) }.getOrDefault(Tab.PLAY)
             val playScroll = root.optInt("playScroll", 0)
+            val playOffset = root.optInt("playScrollOffset", 0)
             val localScroll = root.optInt("localScroll", 0)
+            val localOffset = root.optInt("localScrollOffset", 0)
             val settingsScroll = root.optInt("settingsScroll", 0)
             val headerScroll = root.optInt("exploreHeaderScroll", 0)
             val exploreIdx = root.optInt("exploreIndex", 0)
             val exploreOff = root.optInt("exploreOffset", 0)
             scope.launch {
-                runCatching { playScrollState.scrollTo(playScroll) }
-                runCatching { localScrollState.scrollTo(localScroll) }
+                runCatching { playListState.scrollToItem(playScroll, playOffset) }
+                runCatching { localListState.scrollToItem(localScroll, localOffset) }
                 runCatching { settingsScrollState.scrollTo(settingsScroll) }
                 runCatching { exploreHeaderScrollState.scrollTo(headerScroll) }
                 runCatching { exploreListState.scrollToItem(exploreIdx, exploreOff) }
+                delay(800)
+                if (restoringSessionMarker == restoreMarker) restoringSessionMarker = 0L
             }
             upNextEntries = list
             queueEntries = list; localQueueEntries = list
@@ -226,8 +252,14 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                 pendingPlay = PendingPlay.StartEntries(list, idx, pos, paused = true)
                 scope.launch { connectController() }
             } else {
-                applyControllerQueue(c, idx, pos, paused = true)
+                scope.launch {
+                    val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { queueMediaItems(list) }
+                    if (upNextEntries == list) applyControllerQueue(c, idx, pos, paused = true, items = items)
+                }
             }
+            }
+        } finally {
+            if (restoringSessionMarker == restoreMarker) restoringSessionMarker = 0L
         }
     }
 
@@ -378,26 +410,35 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         scope.launch { navigate(browsingPath) }
     }
 
+    private fun localTrackFor(entry: RemoteEntry): LocalTrackEntity? =
+        tracks.firstOrNull { it.id == localIdForEntry(entry) }
+
+    private fun queueMediaItems(entries: List<RemoteEntry>): List<androidx.media3.common.MediaItem> =
+        entries.map { entry ->
+            val localTrack = localTrackFor(entry)
+            val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
+            val src = entryToSource(entry)
+            if (localFile != null) {
+                PlaybackService.mediaItemFor(entry, src, webdav, localFile)
+            } else {
+                val safUri = localTrack?.let { resolveSafUriCached(it) }
+                val base = PlaybackService.mediaItemFor(entry, src, webdav)
+                if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
+            }
+        }
+
     private fun applyControllerQueue(c: androidx.media3.session.MediaController, from: Int, positionMs: Long = 0L, paused: Boolean = false) {
+        applyControllerQueue(c, from, positionMs, paused, queueMediaItems(upNextEntries))
+    }
+
+    private fun applyControllerQueue(c: androidx.media3.session.MediaController, from: Int, positionMs: Long = 0L, paused: Boolean = false, items: List<androidx.media3.common.MediaItem>) {
         val entries = upNextEntries
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() || items.isEmpty()) {
             c.clearMediaItems()
             queueIndex = -1; localIndex = -1
             return
         }
         val start = from.coerceIn(0, entries.lastIndex)
-        val items = entries.map { entry ->
-            val localTrack = tracks.firstOrNull { it.id == localIdForEntry(entry) }
-            val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
-            val src = config.sourceById(entry.sourceId) ?: config.activeSource()
-            if (localFile != null) {
-                PlaybackService.mediaItemFor(entry, src ?: entryToSource(entry), webdav, localFile)
-            } else {
-                val safUri = localTrack?.let { resolveSafUri(it) }
-                val base = PlaybackService.mediaItemFor(entry, src ?: entryToSource(entry), webdav)
-                if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
-            }
-        }
         c.setMediaItems(items, start, positionMs.coerceAtLeast(0L))
         c.prepare()
         if (paused) c.pause() else c.play()
@@ -446,17 +487,20 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             saveSession()
             return
         }
-        applyControllerQueue(c, start, positionMs, paused)
-        saveSession()
+        scope.launch {
+            val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { queueMediaItems(entries) }
+            if (upNextEntries == entries) applyControllerQueue(c, start, positionMs, paused, items)
+            saveSession()
+        }
     }
 
     private fun mediaItemForQueueEntry(entry: RemoteEntry): androidx.media3.common.MediaItem {
-        val localTrack = tracks.firstOrNull { it.id == localIdForEntry(entry) }
+        val localTrack = localTrackFor(entry)
         val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
-        val src = config.sourceById(entry.sourceId) ?: config.activeSource() ?: entryToSource(entry)
+        val src = entryToSource(entry)
         val base = PlaybackService.mediaItemFor(entry, src, webdav, localFile)
         if (localFile != null) return base
-        val safUri = localTrack?.let { resolveSafUri(it) }
+        val safUri = localTrack?.let { resolveSafUriCached(it) }
         return if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
     }
 
@@ -473,17 +517,15 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             return
         }
         if (upNextEntries.size == 1 && c.mediaItemCount == 0) {
-            applyControllerQueue(c, 0)
-        } else {
-            val localTrack = tracks.firstOrNull { it.id == localIdForEntry(e) }
-            val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
-            val src = config.sourceById(e.sourceId) ?: config.activeSource() ?: entryToSource(e)
-            val base = PlaybackService.mediaItemFor(e, src, webdav, localFile)
-            val item = if (localFile != null) base else {
-                val safUri = localTrack?.let { resolveSafUri(it) }
-                if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
+            scope.launch {
+                val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { queueMediaItems(upNextEntries) }
+                applyControllerQueue(c, 0, items = items)
             }
-            c.addMediaItem(item)
+        } else {
+            scope.launch {
+                val item = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mediaItemForQueueEntry(e) }
+                if (upNextEntries.contains(e)) c.addMediaItem(item)
+            }
         }
         setStatus(strings.s_addedToPlayQueue + ": " + e.name)
     }
@@ -507,7 +549,11 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         queueEntries = mutable; localQueueEntries = mutable
         val c = controller
         if (c != null && c.mediaItemCount > 0) {
-            c.addMediaItem(insertAt.coerceAtMost(c.mediaItemCount), mediaItemForQueueEntry(e))
+            val at = insertAt.coerceAtMost(c.mediaItemCount)
+            scope.launch {
+                val item = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mediaItemForQueueEntry(e) }
+                if (upNextEntries.contains(e)) c.addMediaItem(at, item)
+            }
         } else if (c == null && upNextEntries.size == 1) {
             pendingPlay = PendingPlay.StartEntries(upNextEntries, 0)
             scope.launch { connectController() }
@@ -556,8 +602,17 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         if (!e.isAudio()) return
         upNextEntries = upNextEntries + e
         val c = controller ?: return
-        if (upNextEntries.size == 1 && c.mediaItemCount == 0) applyControllerQueue(c, 0)
-        else c.addMediaItem(mediaItemForQueueEntry(e))
+        if (upNextEntries.size == 1 && c.mediaItemCount == 0) {
+            scope.launch {
+                val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { queueMediaItems(upNextEntries) }
+                applyControllerQueue(c, 0, items = items)
+            }
+        } else {
+            scope.launch {
+                val item = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mediaItemForQueueEntry(e) }
+                if (upNextEntries.contains(e)) c.addMediaItem(item)
+            }
+        }
     }
 
     /** Añade una carpeta local completa (solo audio) al final de la cola. */
@@ -605,20 +660,13 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                 current == to && delta < 0 -> to + 1
                 else -> current
             }
-            val mediaItems = mutable.map { entry ->
-                val localTrack = tracks.firstOrNull { it.id == localIdForEntry(entry) }
-                val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
-                val src = config.sourceById(entry.sourceId) ?: config.activeSource() ?: entryToSource(entry)
-                val base = PlaybackService.mediaItemFor(entry, src, webdav, localFile)
-                if (localFile != null) base else {
-                    val safUri = localTrack?.let { resolveSafUri(it) }
-                    if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
-                }
+            scope.launch {
+                val mediaItems = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { queueMediaItems(mutable) }
+                c.setMediaItems(mediaItems, keepIndex.coerceIn(0, mutable.lastIndex), keepPos)
+                c.prepare()
+                if (wasPlaying) c.play() else c.pause()
+                queueIndex = keepIndex; localIndex = keepIndex
             }
-            c.setMediaItems(mediaItems, keepIndex.coerceIn(0, mutable.lastIndex), keepPos)
-            c.prepare()
-            if (wasPlaying) c.play() else c.pause()
-            queueIndex = keepIndex; localIndex = keepIndex
         } else {
             queueIndex = if (current == from) to else current
             localIndex = queueIndex
@@ -683,10 +731,22 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val local = tracks.firstOrNull { it.id == localIdForEntry(entry) }
         if (local != null && downloads.resolveTrackFile(local) != null) {
             playLocalTrack(local)
+            tab = Tab.PLAY
             return
         }
-        if (local != null && local.storage == "fs" && resolveSafUri(local) != null) {
-            playLocalTrack(local)
+        if (local != null && local.storage == "fs") {
+            scope.launch {
+                val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { resolveSafUriCached(local) }
+                if (uri != null) {
+                    playLocalTrack(local)
+                    tab = Tab.PLAY
+                } else {
+                    val list = entries.filter { it.isAudio() }
+                    val idx = list.indexOfFirst { it.sourceId == entry.sourceId && it.remotePath == entry.remotePath }.let { if (it < 0) 0 else it }
+                    if (list.isEmpty()) startQueueMerged(listOf(entry), 0, replace = upNextEntries.isEmpty()) else startQueueMerged(list, idx, replace = upNextEntries.isEmpty())
+                    tab = Tab.PLAY
+                }
+            }
             return
         }
         val list = entries.filter { it.isAudio() }
@@ -709,19 +769,24 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         }
         val src = config.sourceById(e.sourceId) ?: config.activeSource() ?: return
         fun itemFor(q: RemoteEntry): androidx.media3.common.MediaItem {
-            val localTrack = tracks.firstOrNull { it.id == localIdForEntry(q) }
+            val localTrack = localTrackFor(q)
             val localFile = localTrack?.let { downloads.resolveTrackFile(it) }
             val qSrc = config.sourceById(q.sourceId) ?: src
             val base = PlaybackService.mediaItemFor(q, qSrc, webdav, localFile)
             if (localFile != null) return base
-            val safUri = localTrack?.let { resolveSafUri(it) } ?: return base
+            val safUri = localTrack?.let { resolveSafUriCached(it) } ?: return base
             return base.buildUpon().setUri(safUri.toString()).build()
         }
-        val item = itemFor(e)
-        val items = queueEntries.map { q -> itemFor(q) }
-        c.setMediaItems(items, idx, 0L)
-        c.prepare(); c.play()
-        PlayerState._state.value = PlayerState._state.value.copy(title = e.name, subtitle = e.remotePath)
+        scope.launch {
+            val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val item = itemFor(e)
+                val items = queueEntries.map { q -> itemFor(q) }
+                item to items
+            }
+            c.setMediaItems(built.second, idx, 0L)
+            c.prepare(); c.play()
+            PlayerState._state.value = PlayerState._state.value.copy(title = e.name, subtitle = e.remotePath)
+        }
     }
 
     fun playLocalTrack(t: LocalTrackEntity) {
@@ -758,28 +823,41 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             scope.launch { connectController() }
             return
         }
-        val file = downloads.resolveTrackFile(t)
-        val entry = RemoteEntry(t.name, t.remotePath, t.remotePath, false, t.size, t.ext, t.sourceId, t.sourceName)
-        val src = config.sourceById(t.sourceId) ?: config.activeSource() ?: return
-        val item = if (file != null) {
-            androidx.media3.common.MediaItem.Builder().setUri(Uri.fromFile(file).toString())
-                .setMediaId(t.id)
-                .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(t.name).setSubtitle(t.remotePath).build())
-                .build()
-        } else {
-            // SAF: content URI si storage=fs.
-            val uri = resolveSafUri(t)
-            if (uri != null) {
-                androidx.media3.common.MediaItem.Builder().setUri(uri.toString()).setMediaId(t.id)
+        scope.launch {
+            val item = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val file = downloads.resolveTrackFile(t)
+            val entry = RemoteEntry(t.name, t.remotePath, t.remotePath, false, t.size, t.ext, t.sourceId, t.sourceName)
+            val src = entryToSource(entry)
+            if (file != null) {
+                androidx.media3.common.MediaItem.Builder().setUri(Uri.fromFile(file).toString())
+                    .setMediaId(t.id)
                     .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(t.name).setSubtitle(t.remotePath).build())
                     .build()
             } else {
-                PlaybackService.mediaItemFor(entry, src, webdav)
+                // SAF: content URI si storage=fs.
+                val uri = resolveSafUriCached(t)
+                if (uri != null) {
+                    androidx.media3.common.MediaItem.Builder().setUri(uri.toString()).setMediaId(t.id)
+                        .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(t.name).setSubtitle(t.remotePath).build())
+                        .build()
+                } else {
+                    PlaybackService.mediaItemFor(entry, src, webdav)
+                }
             }
+            }
+            c.setMediaItem(item)
+            c.prepare(); c.play()
+            PlayerState._state.value = PlayerState._state.value.copy(title = t.name, subtitle = "💾 " + t.remotePath)
         }
-        c.setMediaItem(item)
-        c.prepare(); c.play()
-        PlayerState._state.value = PlayerState._state.value.copy(title = t.name, subtitle = "💾 " + t.remotePath)
+    }
+
+    private fun resolveSafUriCached(t: LocalTrackEntity): Uri? {
+        val key = t.id + "|" + t.treeUri + "|" + t.remotePath
+        safUriCache[key]?.let { return if (it == Uri.EMPTY) null else it }
+        val uri = resolveSafUri(t)
+        safUriCache.putIfAbsent(key, uri ?: Uri.EMPTY)
+        val cached = safUriCache[key]
+        return if (cached == Uri.EMPTY) null else (cached ?: uri)
     }
 
     private fun resolveSafUri(t: LocalTrackEntity): Uri? {
@@ -955,7 +1033,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         if (local != null) {
             val f = downloads.resolveTrackFile(local)
             if (f != null) return@withContext f.readBytes()
-            val saf = resolveSafUri(local)
+            val saf = resolveSafUriCached(local)
             if (saf != null) {
                 appCtx.contentResolver.openInputStream(saf)?.use { return@withContext it.readBytes() }
             }
@@ -1438,7 +1516,14 @@ fun PlayScreen(vm: AppViewModel) {
     LaunchedEffect(ps.positionMs, ps.durationMs) {
         if (!dragging && ps.durationMs > 0) sliderPos = ps.positionMs.toFloat() / ps.durationMs.toFloat()
     }
-    CenteredColumn(Modifier.fillMaxSize().verticalScroll(vm.playScrollState).padding(horizontal = 10.dp, vertical = 8.dp)) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        state = vm.playListState,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        item(key = "play:deck") {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
             PixelFrame(Modifier.fillMaxWidth()) {
                 if (playCover != null) {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1469,7 +1554,11 @@ fun PlayScreen(vm: AppViewModel) {
                     }
                 }
             }
-        Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(10.dp))
+            }
+        }
+        item(key = "play:controls") {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
         PixelFrame(Modifier.fillMaxWidth(), border = PixelYellow) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 EqBars(
@@ -1545,6 +1634,10 @@ fun PlayScreen(vm: AppViewModel) {
             }
         }
         Spacer(Modifier.height(10.dp))
+            }
+        }
+        item(key = "play:queue-header") {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
         PixelFrame(Modifier.fillMaxWidth(), border = PixelCyan) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(vm.strings.s_upNext, color = PixelCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -1554,13 +1647,18 @@ fun PlayScreen(vm: AppViewModel) {
                     }
                 }
             }
-            val currentIdx = vm.queueIndex.coerceAtLeast(0)
+            val currentIdxUnused = vm.queueIndex.coerceAtLeast(0)
             if (vm.upNextEntries.isEmpty()) {
                 Text(vm.strings.s_emptyPlayQueue, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 6.dp))
-            } else {
-                vm.upNextEntries.forEachIndexed { idx, entry ->
-                    val isCurrent = idx == currentIdx
-                    val isPast = idx < currentIdx
+            }
+            }
+            }
+        }
+        val currentIdx = vm.queueIndex.coerceAtLeast(0)
+        itemsIndexed(vm.upNextEntries, key = { i, e -> "q:$i:$e" }) { idx, entry ->
+            val isCurrent = idx == currentIdx
+            val isPast = idx < currentIdx
+            Column(Modifier.fillMaxWidth().background(Color(0xFF12041F)).padding(horizontal = 10.dp)) {
                     Row(
                         Modifier.fillMaxWidth()
                             .clickable { vm.jumpToQueueIndex(idx) }
@@ -1575,7 +1673,7 @@ fun PlayScreen(vm: AppViewModel) {
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                entry.name.let { displayTitle(it) },
+                                displayTitle(entry.name),
                                 color = if (isCurrent) PixelGreen else if (isPast) PixelMuted else Color(0xFFE8E6FF),
                                 fontFamily = FontFamily.Monospace, fontSize = 12.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -1597,7 +1695,6 @@ fun PlayScreen(vm: AppViewModel) {
                         }
                     }
                     HorizontalDivider(color = Color(0xFF2B1260))
-                }
             }
         }
     }
@@ -1847,9 +1944,15 @@ fun LocalScreen(vm: AppViewModel) {
     LaunchedEffect(vm.localSearchOpen) {
         if (vm.localSearchOpen) runCatching { focusRequester.requestFocus() }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(vm.localScrollState).padding(10.dp)) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        state = vm.localListState,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(10.dp)
+    ) {
+        item(key = "local:search") {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
         AnimatedVisibility(
             visible = vm.localSearchOpen,
             enter = fadeIn(tween(180)) + expandVertically(tween(180)),
@@ -1918,114 +2021,174 @@ fun LocalScreen(vm: AppViewModel) {
         if (vm.tracks.isEmpty()) {
             Text(vm.strings.s_nothingSaved, color = PixelMuted, fontFamily = FontFamily.Monospace)
         } else if (vm.localFilter.isNotBlank()) {
-            LocalSearchResults(vm, localFuzzyResults(vm.tracks, vm.localFilter))
-        } else {
-            LocalTree(vm, vm.localPath, 0, vm.localPath == "/")
+            Text(vm.strings.fmtResults(localFuzzyResults(vm.tracks, vm.localFilter).size), color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(vertical = 4.dp))
         }
-        Spacer(Modifier.height(10.dp))
-        PixelButton(vm.strings.s_deleteAllLocal, {
+                }
+            }
+        }
+        if (vm.tracks.isNotEmpty() && vm.localFilter.isNotBlank()) {
+            val results = localFuzzyResults(vm.tracks, vm.localFilter)
+            if (results.isEmpty()) {
+                item(key = "local:no-results") {
+                    Text(vm.strings.s_noResults, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
+                }
+            } else {
+                items(results, key = { t: LocalTrackEntity -> "t:${t.id}" }) { t ->
+                    LocalTrackRow(vm, t)
+                }
+            }
+        } else if (vm.tracks.isNotEmpty()) {
+            val flat = flattenLocalTree(vm.tracks, vm.localPath)
+            items(flat, key = { it.lazyKey }) { row ->
+                when (row) {
+                    is LocalFlatRow.Folder -> LocalFolderRow(vm, row.path, row.name, row.depth, row.sub)
+                    is LocalFlatRow.Track -> LocalTrackRow(vm, row.track, row.depth)
+                }
+            }
+        }
+        item(key = "local:delete-all") {
+            Spacer(Modifier.height(10.dp))
+            PixelButton(vm.strings.s_deleteAllLocal, {
+                vm.scopeLaunch {
+                    for (t in vm.tracks) vm.config.dao.deleteTrack(t.id)
+                    vm.setStatus(vm.strings.s_allDeletedLocal)
+                }
+            }, color = PixelMagenta)
+        }
+    }
+}
+
+sealed interface LocalFlatRow {
+    val lazyKey: String
+    data class Folder(val path: String, val name: String, val depth: Int, val sub: List<LocalTrackEntity>) : LocalFlatRow {
+        override val lazyKey: String get() = "d:$path"
+    }
+    data class Track(val track: LocalTrackEntity, val depth: Int) : LocalFlatRow {
+        override val lazyKey: String get() = "t:${track.id}"
+    }
+}
+
+fun flattenLocalTree(tracks: List<LocalTrackEntity>, prefix: String): List<LocalFlatRow> {
+    val out = mutableListOf<LocalFlatRow>()
+    fun walk(pfx: String, depth: Int) {
+        val pre = if (pfx == "/") "/" else "$pfx/"
+        val inPrefix = tracks.filter { pfx == "/" || it.remotePath == pfx || it.remotePath.startsWith(pre) }
+        val dirs = inPrefix.mapNotNull { t ->
+            val rest = if (pfx == "/") t.remotePath.trimStart('/') else t.remotePath.removePrefix(pre)
+            val parts = rest.split("/").filter { it.isNotEmpty() }
+            if (parts.size > 1) parts[0] else null
+        }.distinct().sorted()
+        for (d in dirs) {
+            val path = (if (pfx == "/") "" else pfx) + "/" + d
+            val sub = tracks.filter { it.remotePath == path || it.remotePath.startsWith("$path/") }
+            out.add(LocalFlatRow.Folder(path, d, depth, sub))
+            walk(path, depth + 1)
+        }
+        val direct = inPrefix.filter { trackFolderOf(it.remotePath) == pfx }.sortedBy { it.name.lowercase() }
+        for (t in direct) out.add(LocalFlatRow.Track(t, depth))
+    }
+    walk(prefix, 0)
+    return out
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun LocalFolderRow(vm: AppViewModel, path: String, d: String, depth: Int, sub: List<LocalTrackEntity>) {
+    var folderMenu by remember(path) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(start = (depth * 14).dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("📁 ", fontFamily = FontFamily.Monospace)
+        Text(
+            d, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).clickable { vm.localPath = path }
+        )
+        Text("${sub.size} · ${fmtSize(sub.sumOf { it.size })}", color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+        IconButton(
+            onClick = {
+                val sorted = sub.sortedBy { it.remotePath.lowercase() }
+                vm.playLocalList(sorted, 0)
+            },
+            modifier = Modifier.padding(start = 4.dp).size(36.dp)
+        ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = vm.strings.s_playFolder, tint = PixelCyan)
+        }
+        Box {
+            IconButton(onClick = { folderMenu = true }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
+            }
+            LocalFolderActionsMenu(vm, path, d, folderMenu) { folderMenu = false }
+        }
+        IconButton(onClick = { vm.addLocalFolderToPlayQueue(path, d) }, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Filled.PlaylistAdd, contentDescription = vm.strings.s_folderToQueue, tint = PixelYellow)
+        }
+        PixelButton("🗑", {
             vm.scopeLaunch {
-                for (t in vm.tracks) vm.config.dao.deleteTrack(t.id)
-                vm.setStatus(vm.strings.s_allDeletedLocal)
+                for (t in sub) vm.config.dao.deleteTrack(t.id)
+                vm.setStatus(vm.strings.s_folderDeletedPrefix + path)
             }
-        }, color = PixelMagenta)
-            }
-        }
+        }, Modifier.padding(start = 4.dp), color = PixelMagenta)
     }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun LocalTree(vm: AppViewModel, prefix: String, depth: Int, expandAll: Boolean) {
-    val pre = if (prefix == "/") "/" else "$prefix/"
-    val inPrefix = vm.tracks.filter { prefix == "/" || it.remotePath == prefix || it.remotePath.startsWith(pre) }
-    val dirs = inPrefix.mapNotNull { t ->
-        val rest = if (prefix == "/") t.remotePath.trimStart('/') else t.remotePath.removePrefix(pre)
-        val parts = rest.split("/").filter { it.isNotEmpty() }
-        if (parts.size > 1) parts[0] else null
-    }.distinct().sorted()
-    val direct = inPrefix.filter { trackFolderOf(it.remotePath) == prefix }
-    Column(Modifier.then(if (depth > 0) Modifier.padding(start = 14.dp) else Modifier)) {
-        for (d in dirs) {
-            val path = (if (prefix == "/") "" else prefix) + "/" + d
-            val sub = vm.tracks.filter { it.remotePath == path || it.remotePath.startsWith("$path/") }
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("📁 ", fontFamily = FontFamily.Monospace)
-                Text(d, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).clickable { vm.localPath = path })
-                Text("${sub.size} · ${fmtSize(sub.sumOf { it.size })}", color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-                IconButton(
-                    onClick = {
-                        val sorted = sub.sortedBy { it.remotePath.lowercase() }
-                        vm.playLocalList(sorted, 0)
-                    },
-                    modifier = Modifier.padding(start = 4.dp).size(36.dp)
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = vm.strings.s_playFolder, tint = PixelCyan)
+fun LocalTrackRow(vm: AppViewModel, t: LocalTrackEntity, depth: Int = 0) {
+    val isList = t.ext.lowercase() in PLAYLIST_EXTS
+    var trackMenu by remember(t.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(start = (depth * 14).dp)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .combinedClickable(
+                    onClick = { vm.playLocalTrack(t) },
+                    onLongClick = { trackMenu = true }
+                )
+                .padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isList) {
+                Box(Modifier.background(Color(0xFFFF9F1C)).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                    Text("M3U", color = Color.Black, fontFamily = FontFamily.Monospace, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
-                var folderMenu by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { folderMenu = true }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
-                    }
-                    LocalFolderActionsMenu(vm, path, d, folderMenu) { folderMenu = false }
-                }
-                IconButton(onClick = { vm.addLocalFolderToPlayQueue(path, d) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.PlaylistAdd, contentDescription = vm.strings.s_folderToQueue, tint = PixelYellow)
-                }
-                PixelButton("🗑", {
-                    vm.scopeLaunch {
-                        for (t in sub) vm.config.dao.deleteTrack(t.id)
-                        vm.setStatus(vm.strings.s_folderDeletedPrefix + path)
-                    }
-                }, Modifier.padding(start = 4.dp), color = PixelMagenta)
+                Spacer(Modifier.width(7.dp))
             }
-            if (expandAll) LocalTree(vm, path, depth + 1, true)
-        }
-        for (t in direct.sortedBy { it.name.lowercase() }) {
-            var trackMenu by remember(t.id) { mutableStateOf(false) }
-            Row(
-                Modifier.fillMaxWidth()
-                    .combinedClickable(
-                        onClick = { vm.playLocalTrack(t) },
-                        onLongClick = { trackMenu = true }
-                    )
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val isList = t.ext.lowercase() in PLAYLIST_EXTS
-                if (isList) {
-                    Box(Modifier.background(Color(0xFFFF9F1C)).padding(horizontal = 4.dp, vertical = 2.dp)) {
-                        Text("M3U", color = Color.Black, fontFamily = FontFamily.Monospace, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
-                    Spacer(Modifier.width(7.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    (if (isList) "📋 " else "📀 ") + t.name,
+                    color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    t.remotePath + " · " + fmtSize(t.size) + if (t.storage == "fs") " · 📁 carpeta" else "",
+                    color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = {
+                vm.scopeLaunch {
+                    vm.config.dao.deleteTrack(t.id)
+                    if (t.storage == "cache") runCatching { File(t.cachePath).delete() }
+                    vm.setStatus(vm.strings.s_deletedPrefix + t.name)
                 }
-                Column(Modifier.weight(1f)) {
-                    Text((if (isList) "📋 " else "📀 ") + t.name, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(t.remotePath + " · " + fmtSize(t.size) + if (t.storage == "fs") " · 📁 carpeta" else "", color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                IconButton(onClick = {
-                    vm.scopeLaunch {
-                        vm.config.dao.deleteTrack(t.id)
-                        if (t.storage == "cache") runCatching { File(t.cachePath).delete() }
-                        vm.setStatus(vm.strings.s_deletedPrefix + t.name)
-                    }
-                }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta)
-                }
-                if (!isList) {
-                    IconButton(onClick = { vm.addLocalTrackToPlayQueue(t) }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Filled.Add, contentDescription = vm.strings.s_addToPlayQueue, tint = PixelYellow)
-                    }
-                }
-                Box {
-                    IconButton(onClick = { trackMenu = true }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
-                    }
-                    LocalTrackActionsMenu(vm, t, trackMenu) { trackMenu = false }
+            }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta)
+            }
+            if (!isList) {
+                IconButton(onClick = { vm.addLocalTrackToPlayQueue(t) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Add, contentDescription = vm.strings.s_addToPlayQueue, tint = PixelYellow)
                 }
             }
-            HorizontalDivider(color = Color(0xFF2B1260))
+            Box {
+                IconButton(onClick = { trackMenu = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
+                }
+                LocalTrackActionsMenu(vm, t, trackMenu) { trackMenu = false }
+            }
         }
+        HorizontalDivider(color = Color(0xFF2B1260))
     }
 }
 
@@ -2106,73 +2269,6 @@ fun localFuzzyResults(tracks: List<LocalTrackEntity>, queryRaw: String): List<Lo
         compareByDescending<Pair<LocalTrackEntity, Int>> { it.second }
             .thenBy { it.first.remotePath.lowercase() }
     ).map { it.first }
-}
-
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-fun LocalSearchResults(vm: AppViewModel, results: List<LocalTrackEntity>) {
-    if (results.isEmpty()) {
-        Text(vm.strings.s_noResults, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
-        return
-    }
-    Text(
-        vm.strings.fmtResults(results.size),
-        color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-        modifier = Modifier.padding(vertical = 4.dp)
-    )
-    for (t in results) {
-        val isList = t.ext.lowercase() in PLAYLIST_EXTS
-        var trackMenu by remember(t.id) { mutableStateOf(false) }
-        Row(
-            Modifier.fillMaxWidth()
-                .combinedClickable(
-                    onClick = { vm.playLocalTrack(t) },
-                    onLongClick = { trackMenu = true }
-                )
-                .padding(vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (isList) {
-                Box(Modifier.background(Color(0xFFFF9F1C)).padding(horizontal = 4.dp, vertical = 2.dp)) {
-                    Text("M3U", color = Color.Black, fontFamily = FontFamily.Monospace, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                }
-                Spacer(Modifier.width(7.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    (if (isList) "📋 " else "📀 ") + t.name,
-                    color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    t.remotePath + " · " + fmtSize(t.size) + if (t.storage == "fs") " · 📁 carpeta" else "",
-                    color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(onClick = {
-                vm.scopeLaunch {
-                    vm.config.dao.deleteTrack(t.id)
-                    if (t.storage == "cache") runCatching { File(t.cachePath).delete() }
-                    vm.setStatus(vm.strings.s_deletedPrefix + t.name)
-                }
-            }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.Delete, contentDescription = vm.strings.s_delete, tint = PixelMagenta)
-            }
-            if (!isList) {
-                IconButton(onClick = { vm.addLocalTrackToPlayQueue(t) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Add, contentDescription = vm.strings.s_addToPlayQueue, tint = PixelYellow)
-                }
-            }
-            Box {
-                IconButton(onClick = { trackMenu = true }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
-                }
-                LocalTrackActionsMenu(vm, t, trackMenu) { trackMenu = false }
-            }
-        }
-        HorizontalDivider(color = Color(0xFF2B1260))
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
