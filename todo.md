@@ -168,6 +168,13 @@ P6. **Smart Playlists / filtros guardados** — `propuesta` · medio
      que se rellenan solas; “Reproducir todo” y auto-descarga opcional
      de lo primero de la lista (como los filtros de Pocket Casts).
    - Encaja con F2 (recientes) y F3 (filtros de EXPLORAR/LOCAL).
+   - **Auto-descarga tipo Pocket Casts** (nota usuario 30/12/2026):
+     al aparecer capítulos/episodios nuevos, descargar solo hasta un
+     límite por feed/fuente — nº máximo de episodios, cuota en GB y/o
+     borrar automáticamente los más antiguos (por antigüedad o por
+     haberlos escuchado). Solo Wi-Fi opcional. Requiere F1 (podcasts);
+     para música propia, equivalente: auto-guardar carpeta al encolarla
+     con límite por carpeta. A diseñar con F1/F5.
 
 P7. **Descubrir/directorio** — cubierto por F5 (iTunes/gpodder/curado),
    sin el buscador propietario ni cuenta de Pocket Casts.
