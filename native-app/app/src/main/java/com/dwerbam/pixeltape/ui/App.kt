@@ -1540,13 +1540,16 @@ fun PixelTapeApp(vm: AppViewModel) {
             }
             val pending = vm.pendingCount()
             val activeJob = vm.jobs.firstOrNull { it.status == "running" || it.status == "queued" }
+            val activeJobItems = remember(vm.items, activeJob?.id) {
+                if (activeJob == null) emptyList() else vm.items.filter { it.jobId == activeJob.id }
+            }
             AnimatedVisibility(
                 visible = pending > 0 && activeJob != null,
                 enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
                 exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 }
             ) {
                 if (activeJob != null) {
-                    val jobItems = vm.items.filter { it.jobId == activeJob.id }
+                    val jobItems = activeJobItems
                     val done = jobItems.count { it.status == "done" }
                     val active = jobItems.firstOrNull { it.status == "running" }
                     val totB = jobItems.sumOf { it.size ?: 0L }
@@ -1918,7 +1921,38 @@ fun ExploreScreen(vm: AppViewModel) {
                 color = PixelMuted, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(12.dp)
             )
         }
-        val filtered = vm.entries.filter { vm.filter.isBlank() || it.name.contains(vm.filter, true) || it.ext.contains(vm.filter.replace(".", ""), true) }
+        val filtered = remember(vm.entries, vm.filter) {
+            vm.entries.filter { vm.filter.isBlank() || it.name.contains(vm.filter, true) || it.ext.contains(vm.filter.replace(".", ""), true) }
+        }
+        val localIds = remember(vm.tracks) { vm.tracks.map { it.id }.toSet() }
+        val queuedIds = remember(vm.items) {
+            vm.items.filter { it.status == "queued" || it.status == "running" }.map { it.localId }.toSet()
+        }
+        val localCountBySourceFolder = remember(vm.tracks) {
+            val counts = mutableMapOf<String, Int>()
+            for (t in vm.tracks) {
+                var folder = trackFolderOf(t.remotePath)
+                while (folder.isNotBlank() && folder != "/") {
+                    val key = t.sourceId + "|" + folder
+                    counts[key] = (counts[key] ?: 0) + 1
+                    folder = folder.substringBeforeLast('/').ifBlank { "/" }
+                    if (folder == "/") {
+                        val rootKey = t.sourceId + "|/"
+                        counts[rootKey] = (counts[rootKey] ?: 0) + 1
+                        break
+                    }
+                }
+                if (t.remotePath.startsWith("/")) {
+                    val rootKey = t.sourceId + "|/"
+                    if (trackFolderOf(t.remotePath) != "/") {
+                        // ya contado en el bucle al llegar a "/"
+                    } else {
+                        counts[rootKey] = (counts[rootKey] ?: 0) + 1
+                    }
+                }
+            }
+            counts
+        }
         PullToRefreshBox(
             isRefreshing = vm.isLoading,
             onRefresh = { vm.scopeLaunch { vm.navigate(vm.browsingPath) } },
@@ -1926,12 +1960,11 @@ fun ExploreScreen(vm: AppViewModel) {
         ) {
         LazyColumn(Modifier.fillMaxSize(), state = vm.exploreListState) {
             items(filtered, key = { it.sourceId + "|" + it.remotePath }) { e ->
-                val hasLocal = vm.tracks.any { it.id == vm.localIdForEntry(e) }
-                val inQueue = vm.items.any { it.localId == vm.localIdForEntry(e) && (it.status == "queued" || it.status == "running") }
-                val folderPrefix = if (e.remotePath.endsWith("/")) e.remotePath else e.remotePath.trimEnd('/') + "/"
-                val localInFolder = if (e.isDir) vm.tracks.count {
-                    it.sourceId == e.sourceId && (it.remotePath.startsWith(folderPrefix) || it.remotePath == e.remotePath)
-                } else 0
+                val entryLocalId = vm.localIdForEntry(e)
+                val hasLocal = entryLocalId in localIds
+                val inQueue = entryLocalId in queuedIds
+                val folderKey = e.sourceId + "|" + e.remotePath.trimEnd('/')
+                val localInFolder = if (e.isDir) (localCountBySourceFolder[folderKey] ?: 0) else 0
                 val folderSaved = e.isDir && localInFolder > 0
                 val stateSuffix = when {
                     e.isImage() -> " · " + vm.strings.s_cover
@@ -2022,6 +2055,13 @@ fun ExploreScreen(vm: AppViewModel) {
 @Composable
 fun LocalScreen(vm: AppViewModel) {
     val focusRequester = remember { FocusRequester() }
+    val searchResults = remember(vm.tracks, vm.localFilter) {
+        if (vm.localFilter.isBlank()) emptyList() else localFuzzyResults(vm.tracks, vm.localFilter)
+    }
+    val flatRows = remember(vm.tracks, vm.localPath, vm.localOpenFolders) {
+        flattenLocalTree(vm.tracks, vm.localPath, vm.localOpenFolders)
+    }
+    val itemsByJob = remember(vm.items) { vm.items.groupBy { it.jobId } }
     LaunchedEffect(vm.localSearchOpen) {
         if (vm.localSearchOpen) runCatching { focusRequester.requestFocus() }
     }
@@ -2060,7 +2100,7 @@ fun LocalScreen(vm: AppViewModel) {
             Spacer(Modifier.height(10.dp))
             Text(vm.strings.s_queue, color = PixelCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             for (job in visibleJobs) {
-                val jItems = vm.items.filter { it.jobId == job.id }.sortedBy { it.seq }
+                val jItems = (itemsByJob[job.id] ?: emptyList()).sortedBy { it.seq }
                 val done = jItems.count { it.status == "done" }
                 val totB = jItems.sumOf { it.size ?: 0L }
                 val gotB = jItems.sumOf { if (it.status == "done") (it.size ?: 0L) else it.received }
@@ -2102,13 +2142,13 @@ fun LocalScreen(vm: AppViewModel) {
         if (vm.tracks.isEmpty()) {
             Text(vm.strings.s_nothingSaved, color = PixelMuted, fontFamily = FontFamily.Monospace)
         } else if (vm.localFilter.isNotBlank()) {
-            Text(vm.strings.fmtResults(localFuzzyResults(vm.tracks, vm.localFilter).size), color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(vertical = 4.dp))
+            Text(vm.strings.fmtResults(searchResults.size), color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(vertical = 4.dp))
         }
                 }
             }
         }
         if (vm.tracks.isNotEmpty() && vm.localFilter.isNotBlank()) {
-            val results = localFuzzyResults(vm.tracks, vm.localFilter)
+            val results = searchResults
             if (results.isEmpty()) {
                 item(key = "local:no-results") {
                     Text(vm.strings.s_noResults, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
@@ -2119,7 +2159,7 @@ fun LocalScreen(vm: AppViewModel) {
                 }
             }
         } else if (vm.tracks.isNotEmpty()) {
-            val flat = flattenLocalTree(vm.tracks, vm.localPath, vm.localOpenFolders)
+            val flat = flatRows
             items(flat, key = { it.lazyKey }) { row ->
                 when (row) {
                     is LocalFlatRow.Folder -> LocalFolderRow(vm, row.path, row.name, row.depth, row.sub, row.open, row.hasDirect)
