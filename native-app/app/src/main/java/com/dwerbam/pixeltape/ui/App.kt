@@ -113,6 +113,122 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         ioScope.launch {
             if (config.configuredSources().isNotEmpty()) navigate(config.currentPath.value)
         }
+        scope.launch {
+            while (true) {
+                delay(5000)
+                if (upNextEntries.isNotEmpty()) saveSession()
+            }
+        }
+        scope.launch {
+            snapshotFlow {
+                listOf<Any?>(tab, upNextEntries.size, queueIndex, shuffle, repeat,
+                    playScrollState.value, localScrollState.value, settingsScrollState.value,
+                    exploreListState.firstVisibleItemIndex, exploreListState.firstVisibleItemScrollOffset,
+                    exploreHeaderScrollState.value)
+            }.collect { saveSessionQuiet() }
+        }
+    }
+
+    private fun saveSessionQuiet() {
+        if (upNextEntries.isEmpty() && tab == Tab.PLAY) return
+        runCatching { saveSession() }
+    }
+
+    fun saveSession() {
+        runCatching {
+            val c = controller
+            val pos = when {
+                c != null && c.currentMediaItemIndex in upNextEntries.indices -> c.currentPosition
+                else -> PlayerState._state.value.positionMs
+            }
+            val root = org.json.JSONObject()
+            root.put("tab", tab.name)
+            root.put("queueIndex", queueIndex)
+            root.put("positionMs", pos)
+            root.put("shuffle", shuffle)
+            root.put("repeat", repeat)
+            root.put("playScroll", playScrollState.value)
+            root.put("localScroll", localScrollState.value)
+            root.put("settingsScroll", settingsScrollState.value)
+            root.put("exploreIndex", exploreListState.firstVisibleItemIndex)
+            root.put("exploreOffset", exploreListState.firstVisibleItemScrollOffset)
+            root.put("exploreHeaderScroll", exploreHeaderScrollState.value)
+            val arr = org.json.JSONArray()
+            for (e in upNextEntries) {
+                val o = org.json.JSONObject()
+                o.put("name", e.name)
+                o.put("remotePath", e.remotePath)
+                o.put("fullPath", e.fullPath)
+                o.put("isDir", e.isDir)
+                if (e.size != null) o.put("size", e.size)
+                o.put("ext", e.ext)
+                o.put("sourceId", e.sourceId)
+                o.put("sourceName", e.sourceName)
+                arr.put(o)
+            }
+            root.put("queue", arr)
+            config.sessionJson = root.toString()
+        }
+    }
+
+    private fun restoreSessionIfAny() {
+        val raw = config.sessionJson
+        if (raw.isBlank() || upNextEntries.isNotEmpty()) return
+        runCatching {
+            val root = org.json.JSONObject(raw)
+            val arr = root.optJSONArray("queue") ?: return
+            val list = mutableListOf<RemoteEntry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(
+                    RemoteEntry(
+                        name = o.optString("name"),
+                        remotePath = o.optString("remotePath"),
+                        fullPath = o.optString("fullPath", o.optString("remotePath")),
+                        isDir = o.optBoolean("isDir", false),
+                        size = if (o.has("size")) o.optLong("size") else null,
+                        ext = o.optString("ext"),
+                        sourceId = o.optString("sourceId"),
+                        sourceName = o.optString("sourceName")
+                    )
+                )
+            }
+            if (list.isEmpty()) return
+            val idx = root.optInt("queueIndex", 0).coerceIn(0, list.lastIndex)
+            val pos = root.optLong("positionMs", 0L)
+            shuffle = root.optBoolean("shuffle", false)
+            repeat = root.optInt("repeat", 0)
+            tab = runCatching { Tab.valueOf(root.optString("tab", "PLAY")) }.getOrDefault(Tab.PLAY)
+            val playScroll = root.optInt("playScroll", 0)
+            val localScroll = root.optInt("localScroll", 0)
+            val settingsScroll = root.optInt("settingsScroll", 0)
+            val headerScroll = root.optInt("exploreHeaderScroll", 0)
+            val exploreIdx = root.optInt("exploreIndex", 0)
+            val exploreOff = root.optInt("exploreOffset", 0)
+            scope.launch {
+                runCatching { playScrollState.scrollTo(playScroll) }
+                runCatching { localScrollState.scrollTo(localScroll) }
+                runCatching { settingsScrollState.scrollTo(settingsScroll) }
+                runCatching { exploreHeaderScrollState.scrollTo(headerScroll) }
+                runCatching { exploreListState.scrollToItem(exploreIdx, exploreOff) }
+            }
+            upNextEntries = list
+            queueEntries = list; localQueueEntries = list
+            queueIndex = idx; localIndex = idx
+            playbackSource = "queue"
+            val e = list[idx]
+            PlayerState._state.value = PlayerState._state.value.copy(
+                title = e.name, subtitle = e.remotePath,
+                positionMs = pos, isPlaying = false
+            )
+            val c = controller
+            if (c == null) {
+                pendingPlay = PendingPlay.StartEntries(list, idx, pos, paused = true)
+                scope.launch { connectController() }
+            } else {
+                applyControllerQueue(c, idx, pos, paused = true)
+            }
+        }
     }
 
     private suspend fun connectController() {
@@ -134,8 +250,9 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                 c.addListener(object : androidx.media3.common.Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) { syncPlayState() }
                     override fun onPlaybackStateChanged(state: Int) { syncPlayState() }
-                    override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) { syncPlayState() }
+                    override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) { syncPlayState(); saveSessionQuiet() }
                 })
+                if (pendingPlay == null) restoreSessionIfAny()
                 val pending = pendingPlay
                 if (pending != null) {
                     pendingPlay = null
@@ -146,7 +263,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                             c.setMediaItems(pending.items, pending.index, 0L)
                             c.prepare(); c.play()
                         }
-                        is PendingPlay.StartEntries -> startQueue(pending.entries, pending.index)
+                        is PendingPlay.StartEntries -> startQueue(pending.entries, pending.index, pending.positionMs, pending.paused)
                     }
                 }
                 return
@@ -161,7 +278,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         data class Remote(val index: Int) : PendingPlay()
         object Local : PendingPlay()
         data class Items(val items: List<androidx.media3.common.MediaItem>, val index: Int) : PendingPlay()
-        data class StartEntries(val entries: List<RemoteEntry>, val index: Int) : PendingPlay()
+        data class StartEntries(val entries: List<RemoteEntry>, val index: Int, val positionMs: Long = 0L, val paused: Boolean = false) : PendingPlay()
     }
     @Volatile private var pendingPlay: PendingPlay? = null
 
@@ -261,7 +378,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         scope.launch { navigate(browsingPath) }
     }
 
-    private fun applyControllerQueue(c: androidx.media3.session.MediaController, from: Int) {
+    private fun applyControllerQueue(c: androidx.media3.session.MediaController, from: Int, positionMs: Long = 0L, paused: Boolean = false) {
         val entries = upNextEntries
         if (entries.isEmpty()) {
             c.clearMediaItems()
@@ -281,8 +398,9 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                 if (safUri != null) base.buildUpon().setUri(safUri.toString()).build() else base
             }
         }
-        c.setMediaItems(items, start, 0L)
-        c.prepare(); c.play()
+        c.setMediaItems(items, start, positionMs.coerceAtLeast(0L))
+        c.prepare()
+        if (paused) c.pause() else c.play()
         queueIndex = start; localIndex = start
         val e = entries[start]
         PlayerState._state.value = PlayerState._state.value.copy(
@@ -299,8 +417,8 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         )
 
     /** Sustituye la cola: reproducción inmediata en [index] y resto como Up next. */
-    fun startQueue(entriesIn: List<RemoteEntry>, index: Int) {
-        startQueueMerged(entriesIn, index, replace = true)
+    fun startQueue(entriesIn: List<RemoteEntry>, index: Int, positionMs: Long = 0L, paused: Boolean = false) {
+        startQueueMerged(entriesIn, index, replace = true, positionMs = positionMs, paused = paused)
     }
 
     /**
@@ -308,7 +426,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
      * Con replace=false conserva lo ya encolado tras lo nuevo (tocar un
      * tema no borra lo que el usuario había añadido con + Cola).
      */
-    fun startQueueMerged(entriesIn: List<RemoteEntry>, index: Int, replace: Boolean) {
+    fun startQueueMerged(entriesIn: List<RemoteEntry>, index: Int, replace: Boolean, positionMs: Long = 0L, paused: Boolean = false) {
         val fresh = entriesIn.filter { it.isAudio() }
         if (fresh.isEmpty()) return
         val start = index.coerceIn(0, fresh.lastIndex)
@@ -320,14 +438,16 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         queueIndex = start; localIndex = start
         val c = controller
         if (c == null) {
-            pendingPlay = PendingPlay.StartEntries(entries, start)
+            pendingPlay = PendingPlay.StartEntries(entries, start, positionMs, paused)
             val e = entries[start]
             PlayerState._state.value = PlayerState._state.value.copy(title = e.name, subtitle = e.remotePath)
             setStatus(strings.s_connectingPlayer)
             scope.launch { connectController() }
+            saveSession()
             return
         }
-        applyControllerQueue(c, start)
+        applyControllerQueue(c, start, positionMs, paused)
+        saveSession()
     }
 
     private fun mediaItemForQueueEntry(entry: RemoteEntry): androidx.media3.common.MediaItem {
@@ -910,6 +1030,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val c = controller ?: return
         if (c.isPlaying) c.pause() else c.play()
         syncPlayState()
+        saveSession()
     }
     fun nextTrack(manual: Boolean = true) {
         val c = controller ?: return
@@ -948,6 +1069,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val c = controller ?: return
         val d = c.duration
         if (d > 0) c.seekTo((frac * d).toLong())
+        saveSession()
     }
 
     fun enqueueTrack(e: RemoteEntry) {

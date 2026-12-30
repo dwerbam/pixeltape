@@ -50,6 +50,11 @@ class ConfigStore private constructor(context: Context) {
     var folderTreeUri: String
         get() = folderPrefs.getString("folderTreeUri", "") ?: ""
         set(v) { folderPrefs.edit().putString("folderTreeUri", v).apply() }
+
+    // Sesión de reproducción/UI (cola, posición, pestaña, scroll). Sin secretos.
+    var sessionJson: String
+        get() = folderPrefs.getString("sessionJson", "") ?: ""
+        set(v) { folderPrefs.edit().putString("sessionJson", v).apply() }
     var folderName: String
         get() = folderPrefs.getString("folderName", "") ?: ""
         set(v) { folderPrefs.edit().putString("folderName", v).apply() }

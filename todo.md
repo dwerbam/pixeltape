@@ -19,7 +19,7 @@
    - Coordinar con la barra flotante de descargas existente.
    - Esfuerzo: medio-bajo.
 
-3. **Restaurar la sesión** — `aprobada`
+3. **Restaurar la sesión** — `hecha` (validada en teléfono, commit pendiente de este bloque)
    - Persistir cola “Up next”, tema/índice actuales, posición dentro
      del tema, pestaña activa y scroll por pestaña.
    - Al volver: reproducción **pausada**, nunca automática.
