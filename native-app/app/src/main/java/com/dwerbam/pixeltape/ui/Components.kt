@@ -1,5 +1,7 @@
 package com.dwerbam.pixeltape.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -21,7 +23,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -523,7 +527,127 @@ fun dominantAccentColor(bitmap: ImageBitmap): Color? {
     }.getOrNull()
 }
 
-/** Botón pixel con pulsación (escala) al tocar. */
+/** Genera un QR legible (blanco/negro) para compartir una fuente. */
+fun decodeQrBitmap(text: String, size: Int = 640): ImageBitmap? {
+    return runCatching {
+        val hints = mutableMapOf<com.google.zxing.EncodeHintType, Any>()
+        hints[com.google.zxing.EncodeHintType.MARGIN] = 1
+        hints[com.google.zxing.EncodeHintType.ERROR_CORRECTION] = com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.M
+        val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, size, size, hints)
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        for (x in 0 until size) {
+            for (y in 0 until size) {
+                bmp.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+            }
+        }
+        bmp.asImageBitmap()
+    }.getOrNull()
+}
+
+/** Visor QR integrado: pide cámara, muestra preview y lee con ZXing. */
+@OptIn(androidx.camera.core.ExperimentalGetImage::class)
+@Composable
+fun QrScannerView(
+    hint: String,
+    onCode: (String) -> Unit,
+    onCancel: () -> Unit,
+    onDenied: () -> Unit
+) {
+    val context = LocalContext.current
+    var hasPermission by remember {
+        mutableStateOf(
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasPermission = granted
+        if (!granted) onDenied()
+    }
+    LaunchedEffect(Unit) {
+        if (!hasPermission) permissionLauncher.launch(android.Manifest.permission.CAMERA)
+    }
+    Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth().height(340.dp).background(Color.Black).border(2.dp, PixelCyan)) {
+            if (hasPermission) {
+                QrCameraPreview(onCode)
+            } else {
+                Text(hint, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center).padding(16.dp))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(hint, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        PixelButton("✖", onCancel, Modifier.width(120.dp), color = PixelMagenta)
+    }
+}
+
+@OptIn(androidx.camera.core.ExperimentalGetImage::class)
+@Composable
+private fun QrCameraPreview(onCode: (String) -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val previewView = remember { androidx.camera.view.PreviewView(context) }
+    var handled by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        val cameraProviderFuture = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(context)
+        cameraProviderFuture.addListener({
+            val cameraProvider = cameraProviderFuture.get()
+            val preview = androidx.camera.core.Preview.Builder().build().also {
+                it.setSurfaceProvider(previewView.surfaceProvider)
+            }
+            val reader = com.google.zxing.qrcode.QRCodeReader()
+            val analysis = androidx.camera.core.ImageAnalysis.Builder()
+                .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+            analysis.setAnalyzer(
+                java.util.concurrent.Executors.newSingleThreadExecutor()
+            ) { imageProxy ->
+                try {
+                    if (!handled) {
+                        val mediaImage = imageProxy.image
+                        if (mediaImage != null) {
+                            val w = mediaImage.width
+                            val h = mediaImage.height
+                            val buffer = mediaImage.planes[0].buffer
+                            val data = ByteArray(buffer.remaining())
+                            buffer.get(data)
+                            val source = com.google.zxing.PlanarYUVLuminanceSource(
+                                data, w, h, 0, 0, w, h, false
+                            )
+                            val binarizer = com.google.zxing.common.HybridBinarizer(source)
+                            val bitmap = com.google.zxing.BinaryBitmap(binarizer)
+                            val result = reader.decode(bitmap)
+                            val text = result.text?.trim().orEmpty()
+                            if (text.isNotBlank()) {
+                                handled = true
+                                onCode(text)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Frame sin QR legible: seguir intentando.
+                } finally {
+                    imageProxy.close()
+                }
+            }
+            runCatching {
+                cameraProvider.unbindAll()
+                cameraProvider.bindToLifecycle(
+                    lifecycleOwner,
+                    androidx.camera.core.CameraSelector.DEFAULT_BACK_CAMERA,
+                    preview,
+                    analysis
+                )
+            }
+        }, androidx.core.content.ContextCompat.getMainExecutor(context))
+        onDispose {
+            runCatching { cameraProviderFuture.get().unbindAll() }
+        }
+    }
+    AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+}
+
 @Composable
 fun PixelButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = PixelCyan, enabled: Boolean = true, fontSize: Int = 12) {
     var pressed by remember { mutableStateOf(false) }

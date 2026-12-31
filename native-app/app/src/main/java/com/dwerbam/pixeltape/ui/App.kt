@@ -2545,6 +2545,24 @@ fun SettingsScreen(vm: AppViewModel) {
             vm.setStatus(vm.strings.s_folderChosenPrefix + (doc?.name ?: ""))
         }
     }
+    var shareSource by remember { mutableStateOf<Source?>(null) }
+    var shareIncludePassAsk by remember { mutableStateOf<Source?>(null) }
+    var shareLink by remember { mutableStateOf<String?>(null) }
+    var pasteOpen by remember { mutableStateOf(false) }
+    var pasteText by remember { mutableStateOf("") }
+    var scannerOpen by remember { mutableStateOf(false) }
+    fun launchScanner() { scannerOpen = true }
+    fun handleScannedQr(raw: String) {
+        scannerOpen = false
+        val parsed = parseSourceShareLink(raw)
+        if (parsed != null) {
+            editing = parsed.copy(id = vm.config.newSourceId())
+            showForm = true
+            vm.setStatus(vm.strings.s_qrScanned)
+        } else {
+            vm.setStatus(vm.strings.s_qrInvalid)
+        }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(vm.settingsScrollState).padding(12.dp)) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -2565,6 +2583,8 @@ fun SettingsScreen(vm: AppViewModel) {
                     }
                     PixelButton(vm.strings.s_edit, { editing = src; showForm = true })
                     Spacer(Modifier.width(6.dp))
+                    PixelButton(vm.strings.s_shareQr, { shareIncludePassAsk = src }, color = PixelYellow)
+                    Spacer(Modifier.width(6.dp))
                     PixelButton("▶", {
                         vm.config.setActive(src.id)
                         vm.scopeLaunch { vm.navigate(vm.config.currentPath.value); vm.tab = Tab.EXPLORE }
@@ -2575,6 +2595,11 @@ fun SettingsScreen(vm: AppViewModel) {
         Spacer(Modifier.height(10.dp))
         Row {
             PixelButton(vm.strings.s_new, { editing = Source(id = vm.config.newSourceId()); showForm = true }, Modifier.padding(end = 8.dp))
+            PixelButton(vm.strings.s_scanQr, { launchScanner() }, Modifier.padding(end = 8.dp), color = PixelYellow)
+            PixelButton(vm.strings.s_pasteLink, { pasteText = ""; pasteOpen = true }, color = PixelCyan)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row {
             PixelButton(vm.strings.s_deleteAll, {
                 vm.scopeLaunch { vm.config.clearAllSources(); vm.setStatus(vm.strings.s_deleted) }
             }, color = PixelMagenta)
@@ -2608,6 +2633,130 @@ fun SettingsScreen(vm: AppViewModel) {
                         vm.config.saveSource(s)
                         vm.setStatus(vm.strings.s_savedOk)
                         showForm = false
+                    }
+                }
+            )
+        }
+        shareIncludePassAsk?.let { srcAsk ->
+            AlertDialog(
+                onDismissRequest = { shareIncludePassAsk = null },
+                containerColor = PixelPanel,
+                title = { Text(vm.strings.s_qrIncludePass, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp) },
+                text = {
+                    Column {
+                        Text(srcAsk.label(), color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(6.dp))
+                        Text(vm.strings.s_qrIncludePassBody, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                        Spacer(Modifier.height(10.dp))
+                        PixelButton(vm.strings.s_qrNoPass, {
+                            shareSource = srcAsk
+                            shareLink = sourceShareLink(srcAsk, includePassword = false)
+                            shareIncludePassAsk = null
+                        }, Modifier.fillMaxWidth().padding(bottom = 6.dp))
+                        PixelButton(vm.strings.s_qrWithPass, {
+                            shareSource = srcAsk
+                            shareLink = sourceShareLink(srcAsk, includePassword = true)
+                            shareIncludePassAsk = null
+                        }, Modifier.fillMaxWidth(), color = PixelMagenta)
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { shareIncludePassAsk = null }) {
+                        Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            )
+        }
+        if (shareLink != null) {
+            val link = shareLink!!
+            val srcShown = shareSource
+            AlertDialog(
+                onDismissRequest = { shareLink = null; shareSource = null },
+                containerColor = PixelPanel,
+                title = { Text(vm.strings.s_qrTitle, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp) },
+                text = {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (srcShown != null) {
+                            Text(srcShown.label(), color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        val qrBitmap = remember(link) { decodeQrBitmap(link) }
+                        if (qrBitmap != null) {
+                            CoverImage(
+                                bitmap = qrBitmap,
+                                contentDescription = vm.strings.s_qrTitle,
+                                modifier = Modifier.size(260.dp).background(Color.White).border(2.dp, PixelCyan)
+                            )
+                        } else {
+                            Text(link, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { shareLink = null; shareSource = null }) {
+                        Text(vm.strings.s_close, color = PixelCyan, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            )
+        }
+        if (scannerOpen) {
+            AlertDialog(
+                onDismissRequest = { scannerOpen = false },
+                containerColor = PixelPanel,
+                title = { Text(vm.strings.s_scanQr, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp) },
+                text = {
+                    QrScannerView(
+                        hint = vm.strings.s_qrScanHint,
+                        onCode = { handleScannedQr(it) },
+                        onCancel = { scannerOpen = false },
+                        onDenied = {
+                            scannerOpen = false
+                            vm.setStatus(vm.strings.s_qrScanDenied)
+                            pasteOpen = true
+                        }
+                    )
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { scannerOpen = false; pasteText = ""; pasteOpen = true }) {
+                        Text(vm.strings.s_pasteLink, color = PixelCyan, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            )
+        }
+        if (pasteOpen) {
+            AlertDialog(
+                onDismissRequest = { pasteOpen = false },
+                containerColor = PixelPanel,
+                title = { Text(vm.strings.s_qrPasteTitle, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp) },
+                text = {
+                    OutlinedTextField(
+                        value = pasteText,
+                        onValueChange = { pasteText = it },
+                        placeholder = { Text(vm.strings.s_qrPasteHint, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val parsed = parseSourceShareLink(pasteText)
+                        pasteOpen = false
+                        if (parsed != null) {
+                            editing = parsed.copy(id = vm.config.newSourceId())
+                            showForm = true
+                            vm.setStatus(vm.strings.s_qrScanned)
+                        } else {
+                            vm.setStatus(vm.strings.s_qrInvalid)
+                        }
+                    }) { Text(vm.strings.s_saveBtn, color = PixelGreen, fontFamily = FontFamily.Monospace) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pasteOpen = false }) {
+                        Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace)
                     }
                 }
             )

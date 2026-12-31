@@ -140,7 +140,7 @@ F3. **Filtros y ordenación en EXPLORAR/LOCAL** — `propuesta` · esfuerzo: baj
      (audio/lista/carpeta/imagen), persistido por pestaña.
    - Ganancia: bibliotecas grandes sin abrir cada carpeta a mano.
 
-F4. **Compartir fuente por QR** — `propuesta` · esfuerzo: bajo-medio
+F4. **Compartir fuente por QR** — `hecha` (validada en teléfono)
    - Cada SOURCE en AJUSTES muestra un QR para compartir el enlace con
      otro usuario de la app.
    - **Contenido del QR**: enlace `pixeltape://source?...` (o JSON

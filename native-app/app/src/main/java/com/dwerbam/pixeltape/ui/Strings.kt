@@ -141,6 +141,29 @@ class Strings(val lang: AppLang) {
     val s_playScopeTitle get() = pick(lang, "Play what?", "¿Qué reproducir?", "Cosa riprodurre?", "Que lire ?", "Was abspielen?", "O que reproduzir?")
     val s_playOnlySong get() = pick(lang, "🎧 This song only", "🎧 Solo esta canción", "🎧 Solo questo brano", "🎧 Ce titre seulement", "🎧 Nur dieser Titel", "🎧 Só esta música")
     val s_playWholeAlbum get() = pick(lang, "💿 Whole album", "💿 Álbum completo", "💿 Album intero", "💿 Album entier", "💿 Ganzes Album", "💿 Álbum completo")
+    val s_shareQr get() = pick(lang, "📷 QR", "📷 QR", "📷 QR", "📷 QR", "📷 QR", "📷 QR")
+    val s_scanQr get() = pick(lang, "📷 Scan QR", "📷 Escanear QR", "📷 Scansiona QR", "📷 Scanner le QR", "📷 QR scannen", "📷 Ler QR")
+    val s_pasteLink get() = pick(lang, "🔗 Paste link", "🔗 Pegar enlace", "🔗 Incolla link", "🔗 Coller le lien", "🔗 Link einfügen", "🔗 Colar link")
+    val s_qrTitle get() = pick(lang, "Share source", "Compartir fuente", "Condividi sorgente", "Partager la source", "Quelle teilen", "Compartilhar fonte")
+    val s_qrIncludePass get() = pick(lang, "Include password in the QR?", "¿Incluir la contraseña en el QR?", "Includere la password nel QR?", "Inclure le mot de passe dans le QR ?", "Passwort im QR einschließen?", "Incluir a senha no QR?")
+    val s_qrIncludePassBody get() = pick(
+        lang,
+        "Without password (recommended): the other phone will create the source and ask for the password there. With password: the QR itself is the credential — anyone who sees it can connect.",
+        "Sin contraseña (recomendado): el otro teléfono crea la fuente y pedirá la contraseña allí. Con contraseña: el QR es la credencial — quien lo vea puede conectarse.",
+        "Senza password (consigliato): l'altro telefono crea la sorgente e chiederà la password lì. Con password: il QR è la credenziale — chi lo vede può connettersi.",
+        "Sans mot de passe (recommandé) : l'autre téléphone créera la source et demandera le mot de passe là-bas. Avec mot de passe : le QR est l'identifiant — quiconque le voit peut se connecter.",
+        "Ohne Passwort (empfohlen): Das andere Handy erstellt die Quelle und fragt dort nach dem Passwort. Mit Passwort: Der QR ist die Zugangsdaten — wer ihn sieht, kann sich verbinden.",
+        "Sem senha (recomendado): o outro telefone cria a fonte e pedirá a senha lá. Com senha: o QR é a credencial — quem o vir pode conectar."
+    )
+    val s_qrWithPass get() = pick(lang, "With password", "Con contraseña", "Con password", "Avec mot de passe", "Mit Passwort", "Com senha")
+    val s_qrNoPass get() = pick(lang, "Without password", "Sin contraseña", "Senza password", "Sans mot de passe", "Ohne Passwort", "Sem senha")
+    val s_qrPasteTitle get() = pick(lang, "Paste share link", "Pegar enlace compartido", "Incolla link condiviso", "Coller le lien partagé", "Geteilten Link einfügen", "Colar link compartilhado")
+    val s_qrPasteHint get() = pick(lang, "pixeltape://source?...", "pixeltape://source?...", "pixeltape://source?...", "pixeltape://source?...", "pixeltape://source?...", "pixeltape://source?...")
+    val s_qrInvalid get() = pick(lang, "⚠ Invalid Pixel Tape link.", "⚠ Enlace de Pixel Tape no válido.", "⚠ Link Pixel Tape non valido.", "⚠ Lien Pixel Tape invalide.", "⚠ Ungültiger Pixel-Tape-Link.", "⚠ Link do Pixel Tape inválido.")
+    val s_qrScanned get() = pick(lang, "Scanned. Review and save the source.", "Escaneado. Revisa y guarda la fuente.", "Scansionato. Rivedi e salva la sorgente.", "Scanné. Vérifiez et enregistrez la source.", "Gescannt. Prüfen und Quelle speichern.", "Lido. Revise e salve a fonte.")
+    val s_qrNoScanner get() = pick(lang, "No QR scanner app found. Paste the link instead.", "Sin app de escaneo QR. Pega el enlace.", "Nessuna app di scansione QR. Incolla il link.", "Aucune application de scan QR. Collez le lien.", "Keine QR-Scanner-App gefunden. Link einfügen.", "Nenhum app de leitura de QR. Cole o link.")
+    val s_qrScanHint get() = pick(lang, "Point at the QR code", "Apunta al código QR", "Punta al codice QR", "Visez le code QR", "Auf den QR-Code zeigen", "Aponte para o código QR")
+    val s_qrScanDenied get() = pick(lang, "Camera permission denied. Paste the link instead.", "Permiso de cámara denegado. Pega el enlace.", "Permesso fotocamera negato. Incolla il link.", "Autorisation caméra refusée. Collez le lien.", "Kamera-Berechtigung verweigert. Link einfügen.", "Permissão da câmera negada. Cole o link.")
     val s_language get() = pick(lang, "LANGUAGE", "IDIOMA", "LINGUA", "LANGUE", "SPRACHE", "IDIOMA")
 
     val s_certTitle get() = pick(lang, "🔒 Unverified certificate", "🔒 Certificado no verificado", "🔒 Certificato non verificato", "🔒 Certificat non vérifié", "🔒 Nicht verifiziertes Zertifikat", "🔒 Certificado não verificado")
