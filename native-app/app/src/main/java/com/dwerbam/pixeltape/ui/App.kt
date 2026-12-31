@@ -1339,6 +1339,19 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         if (d > 0) c.seekTo((frac * d).toLong())
         saveSession()
     }
+    /** Salto relativo ± segundos, limitado a [0, duración]. */
+    fun seekBySeconds(deltaSec: Long) {
+        val c = controller ?: return
+        val d = c.duration
+        val cur = c.currentPosition
+        if (d > 0) {
+            c.seekTo((cur + deltaSec * 1000L).coerceIn(0L, d))
+        } else if (cur + deltaSec * 1000L > 0) {
+            c.seekTo((cur + deltaSec * 1000L).coerceAtLeast(0L))
+        }
+        saveSession()
+        syncPlayState()
+    }
 
     fun enqueueTrack(e: RemoteEntry) {
         scope.launch {
@@ -1867,9 +1880,11 @@ fun PlayScreen(vm: AppViewModel) {
                 }
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                PixelButton("⏮", { vm.prevTrack() }, Modifier.padding(end = 10.dp).width(72.dp).height(54.dp), fontSize = 16)
-                PixelButton(if (ps.isPlaying) "❚❚" else "▶", { vm.togglePlayPause() }, Modifier.padding(end = 10.dp).width(84.dp).height(58.dp), color = PixelMagenta, fontSize = 18)
-                PixelButton("⏭", { vm.nextTrack(true) }, Modifier.width(72.dp).height(54.dp), fontSize = 16)
+                PixelButton("-10s", { vm.seekBySeconds(-10) }, Modifier.padding(end = 6.dp).width(64.dp).height(54.dp), fontSize = 12)
+                PixelButton("⏮", { vm.prevTrack() }, Modifier.padding(end = 6.dp).width(64.dp).height(54.dp), fontSize = 16)
+                PixelButton(if (ps.isPlaying) "❚❚" else "▶", { vm.togglePlayPause() }, Modifier.padding(end = 6.dp).width(76.dp).height(58.dp), color = PixelMagenta, fontSize = 18)
+                PixelButton("⏭", { vm.nextTrack(true) }, Modifier.padding(end = 6.dp).width(64.dp).height(54.dp), fontSize = 16)
+                PixelButton("+30s", { vm.seekBySeconds(30) }, Modifier.width(64.dp).height(54.dp), fontSize = 12)
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {

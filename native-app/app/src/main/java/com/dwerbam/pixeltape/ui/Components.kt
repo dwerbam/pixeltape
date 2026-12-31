@@ -648,8 +648,9 @@ fun PixelButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
         onClick = { pressed = false; onClick() },
         enabled = enabled,
         modifier = modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.Black, disabledContainerColor = Color(0xFF3A2780))
+        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.Black, disabledContainerColor = Color(0xFF3A2780)),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)
     ) {
-        Text(text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = fontSize.sp)
+        Text(text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = fontSize.sp, maxLines = 1, softWrap = false)
     }
 }
