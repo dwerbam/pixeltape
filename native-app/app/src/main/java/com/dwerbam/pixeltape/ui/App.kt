@@ -89,6 +89,13 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var upNextEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
     var recentEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
     var deckCoverMode by mutableStateOf(false)
+    // F3: orden/filtro por pestaña (persistidos en folderPrefs).
+    var exploreSort by mutableStateOf(ListSort.NAME)
+    var exploreSortDesc by mutableStateOf(false)
+    var exploreType by mutableStateOf("ALL") // ALL | AUDIO | FOLDERS | IMAGES | LISTS
+    var localSort by mutableStateOf(ListSort.NAME)
+    var localSortDesc by mutableStateOf(false)
+    var localType by mutableStateOf("ALL")
     var sleepEndsAtMs by mutableStateOf(0L)
     var sleepRemainingSec by mutableStateOf(0L)
     var sleepMode by mutableStateOf("") // "" | "track" | "queue" | minutos
@@ -113,6 +120,20 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             config.load()
             lang = AppLang.fromCode(config.languageCode)
             config.dao.observeTracks().collect { tracks = it }
+        }
+        runCatching {
+            val ep = config.listPrefs("exploreListPrefs").split("|")
+            if (ep.size >= 3) {
+                exploreSort = runCatching { ListSort.valueOf(ep[0]) }.getOrDefault(ListSort.NAME)
+                exploreSortDesc = ep[1] == "1"
+                exploreType = ep[2].ifBlank { "ALL" }
+            }
+            val lp = config.listPrefs("localListPrefs").split("|")
+            if (lp.size >= 3) {
+                localSort = runCatching { ListSort.valueOf(lp[0]) }.getOrDefault(ListSort.NAME)
+                localSortDesc = lp[1] == "1"
+                localType = lp[2].ifBlank { "ALL" }
+            }
         }
         scope.launch {
             config.dao.observeJobs().collect { jobs = it }
@@ -146,6 +167,13 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     }
 
     fun scheduleSessionSavePublic() = scheduleSessionSave()
+
+    fun saveExploreListPrefs() {
+        runCatching { config.setListPrefs("exploreListPrefs", "${exploreSort.name}|${if (exploreSortDesc) 1 else 0}|$exploreType") }
+    }
+    fun saveLocalListPrefs() {
+        runCatching { config.setListPrefs("localListPrefs", "${localSort.name}|${if (localSortDesc) 1 else 0}|$localType") }
+    }
 
     private fun scheduleSessionSave() {
         if (restoringSessionMarker != 0L) return
@@ -401,6 +429,16 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             if (sleepMode.isNotBlank()) lastSleepTrackKey = key
         }
         PlayerState.publish(c, title, subtitle)
+        // Relee YA el tema de la cola: en cambios de pista el servicio puede
+        // publicar (desde su hilo) el título/ruta viejos un instante después.
+        if (upNextEntries.isNotEmpty() && idx in upNextEntries.indices) {
+            val cur = upNextEntries[idx]
+            val t2 = cur.name
+            val s2 = if (playbackSource == "local") "💾 " + cur.remotePath else cur.remotePath
+            if (PlayerState._state.value.title != t2 || PlayerState._state.value.subtitle != s2) {
+                PlayerState.publish(c, t2, s2)
+            }
+        }
     }
 
     fun setSleepTimer(mode: String) {
@@ -1679,6 +1717,20 @@ fun PixelTapeApp(vm: AppViewModel) {
                     when (vm.tab) {
                         Tab.EXPLORE -> {
                             if (vm.isLoading) CircularProgressIndicator(Modifier.size(16.dp), color = PixelYellow, strokeWidth = 2.dp)
+                            var exploreSortOpen by remember { mutableStateOf(false) }
+                            IconButton(
+                                onClick = { exploreSortOpen = true },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Sort,
+                                    contentDescription = vm.strings.s_sort,
+                                    tint = if (vm.exploreSort != ListSort.NAME || vm.exploreSortDesc || vm.exploreType != "ALL") PixelYellow else PixelCyan
+                                )
+                            }
+                            if (exploreSortOpen) {
+                                SortFilterDialog(vm, isExplore = true, showDate = false) { exploreSortOpen = false }
+                            }
                             IconButton(
                                 onClick = { val up = vm.browsingPath.substringBeforeLast('/', "").ifBlank { "/" }; vm.scopeLaunch { vm.navigate(up) } },
                                 modifier = Modifier.size(36.dp)
@@ -1702,6 +1754,20 @@ fun PixelTapeApp(vm: AppViewModel) {
                             }
                         }
                         Tab.LOCAL -> {
+                            var localSortOpen by remember { mutableStateOf(false) }
+                            IconButton(
+                                onClick = { localSortOpen = true },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Sort,
+                                    contentDescription = vm.strings.s_sort,
+                                    tint = if (vm.localSort != ListSort.NAME || vm.localSortDesc || vm.localType != "ALL") PixelYellow else PixelCyan
+                                )
+                            }
+                            if (localSortOpen) {
+                                SortFilterDialog(vm, isExplore = false, showDate = true) { localSortOpen = false }
+                            }
                             IconButton(
                                 onClick = {
                                     if (vm.localSearchOpen) { vm.localFilter = ""; vm.localSearchOpen = false }
@@ -1810,6 +1876,77 @@ fun PixelTapeApp(vm: AppViewModel) {
 
 fun AppViewModel.scopeLaunch(block: suspend () -> Unit) {
     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch { block() }
+}
+
+/** Diálogo ⇅ de ordenación + filtro por tipo (compartido EXPLORAR/LOCAL). */
+@Composable
+fun SortFilterDialog(
+    vm: AppViewModel,
+    isExplore: Boolean,
+    showDate: Boolean,
+    onDismiss: () -> Unit
+) {
+    val sort = if (isExplore) vm.exploreSort else vm.localSort
+    val desc = if (isExplore) vm.exploreSortDesc else vm.localSortDesc
+    val type = if (isExplore) vm.exploreType else vm.localType
+    fun apply(s: ListSort, d: Boolean, t: String) {
+        if (isExplore) { vm.exploreSort = s; vm.exploreSortDesc = d; vm.exploreType = t; vm.saveExploreListPrefs() }
+        else { vm.localSort = s; vm.localSortDesc = d; vm.localType = t; vm.saveLocalListPrefs() }
+        onDismiss()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PixelPanel,
+        title = { Text(vm.strings.s_sort, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp) },
+        text = {
+            Column {
+                val sortOptions = listOf(
+                    ListSort.NAME to vm.strings.s_sortName,
+                    ListSort.SIZE to vm.strings.s_sortSize
+                ) + if (showDate) listOf(ListSort.DATE to vm.strings.s_sortDate) else emptyList()
+                for ((s, label) in sortOptions) {
+                    PixelButton(
+                        (if (sort == s) "✓ " else "") + label,
+                        { apply(s, desc, type) },
+                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        color = if (sort == s) PixelYellow else PixelCyan,
+                        fontSize = 12
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                PixelButton(
+                    if (desc) vm.strings.s_sortDesc else vm.strings.s_sortAsc,
+                    { apply(sort, !desc, type) },
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    color = PixelCyan,
+                    fontSize = 12
+                )
+                Spacer(Modifier.height(4.dp))
+                val typeOptions = listOf(
+                    "ALL" to vm.strings.s_filterAll,
+                    "AUDIO" to vm.strings.s_filterAudio,
+                    "FOLDERS" to vm.strings.s_filterFolders,
+                    "IMAGES" to vm.strings.s_filterImages,
+                    "LISTS" to vm.strings.s_filterLists
+                )
+                for ((t, label) in typeOptions) {
+                    PixelButton(
+                        (if (type == t) "✓ " else "") + label,
+                        { apply(sort, desc, t) },
+                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        color = if (type == t) PixelYellow else PixelCyan,
+                        fontSize = 12
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace)
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2271,8 +2408,16 @@ fun ExploreScreen(vm: AppViewModel) {
                 color = PixelMuted, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(12.dp)
             )
         }
-        val filtered = remember(vm.entries, vm.filter) {
-            vm.entries.filter { vm.filter.isBlank() || it.name.contains(vm.filter, true) || it.ext.contains(vm.filter.replace(".", ""), true) }
+        val filtered = remember(vm.entries, vm.filter, vm.exploreSort, vm.exploreSortDesc, vm.exploreType) {
+            val byText = vm.entries.filter { vm.filter.isBlank() || it.name.contains(vm.filter, true) || it.ext.contains(vm.filter.replace(".", ""), true) }
+            val byType = when (vm.exploreType) {
+                "AUDIO" -> byText.filter { it.isAudio() }
+                "FOLDERS" -> byText.filter { it.isDir }
+                "IMAGES" -> byText.filter { it.isImage() }
+                "LISTS" -> byText.filter { it.isPlaylist() }
+                else -> byText
+            }
+            sortRemoteEntries(byType, vm.exploreSort, vm.exploreSortDesc)
         }
         val localIds = remember(vm.tracks) { vm.tracks.map { it.id }.toSet() }
         val queuedIds = remember(vm.items) {
@@ -2405,11 +2550,22 @@ fun ExploreScreen(vm: AppViewModel) {
 @Composable
 fun LocalScreen(vm: AppViewModel) {
     val focusRequester = remember { FocusRequester() }
-    val searchResults = remember(vm.tracks, vm.localFilter) {
-        if (vm.localFilter.isBlank()) emptyList() else localFuzzyResults(vm.tracks, vm.localFilter)
+    val searchResults = remember(vm.tracks, vm.localFilter, vm.localSort, vm.localSortDesc, vm.localType) {
+        if (vm.localFilter.isBlank()) emptyList() else {
+            val base = localFuzzyResults(vm.tracks, vm.localFilter).let { res ->
+                when (vm.localType) {
+                    "AUDIO" -> res.filter { it.ext.lowercase() in AUDIO_EXTS }
+                    "IMAGES" -> res.filter { it.ext.lowercase() in IMAGE_EXTS }
+                    "LISTS" -> res.filter { it.ext.lowercase() in PLAYLIST_EXTS }
+                    else -> res
+                }
+            }
+            if (vm.localSort == ListSort.NAME && !vm.localSortDesc && vm.localType == "ALL") base
+            else sortLocalTracks(base, vm.localSort, vm.localSortDesc)
+        }
     }
-    val flatRows = remember(vm.tracks, vm.localPath, vm.localOpenFolders) {
-        flattenLocalTree(vm.tracks, vm.localPath, vm.localOpenFolders)
+    val flatRows = remember(vm.tracks, vm.localPath, vm.localOpenFolders, vm.localSort, vm.localSortDesc, vm.localType) {
+        flattenLocalTree(vm.tracks, vm.localPath, vm.localOpenFolders, vm.localSort, vm.localSortDesc, vm.localType)
     }
     val itemsByJob = remember(vm.items) { vm.items.groupBy { it.jobId } }
     LaunchedEffect(vm.localSearchOpen) {
@@ -2545,7 +2701,15 @@ sealed interface LocalFlatRow {
     }
 }
 
-fun flattenLocalTree(tracks: List<LocalTrackEntity>, prefix: String, openFolders: Set<String>): List<LocalFlatRow> {
+fun flattenLocalTree(tracksIn: List<LocalTrackEntity>, prefix: String, openFolders: Set<String>, sort: ListSort = ListSort.NAME, desc: Boolean = false, type: String = "ALL"): List<LocalFlatRow> {
+    // F3: filtro por tipo (pistas directas; las carpetas se conservan si contienen alguna pista que pase el filtro).
+    val tracks = when (type) {
+        "AUDIO" -> tracksIn.filter { it.ext.lowercase() in AUDIO_EXTS }
+        "IMAGES" -> tracksIn.filter { it.ext.lowercase() in IMAGE_EXTS }
+        "LISTS" -> tracksIn.filter { it.ext.lowercase() in PLAYLIST_EXTS }
+        "FOLDERS" -> tracksIn.filter { t -> tracksIn.any { it.remotePath.startsWith(t.remotePath.substringBeforeLast('/') + "/") } }
+        else -> tracksIn
+    }
     val out = mutableListOf<LocalFlatRow>()
     fun walk(pfx: String, depth: Int) {
         val pre = if (pfx == "/") "/" else "$pfx/"
@@ -2554,7 +2718,13 @@ fun flattenLocalTree(tracks: List<LocalTrackEntity>, prefix: String, openFolders
             val rest = if (pfx == "/") t.remotePath.trimStart('/') else t.remotePath.removePrefix(pre)
             val parts = rest.split("/").filter { it.isNotEmpty() }
             if (parts.size > 1) parts[0] else null
-        }.distinct().sorted()
+        }.distinct().let { names ->
+            val pairs = names.map { d ->
+                val path = (if (pfx == "/") "" else pfx) + "/" + d
+                path to tracks.filter { it.remotePath == path || it.remotePath.startsWith("$path/") }
+            }
+            sortLocalFolders(pairs, sort, desc).map { it.first.substringAfterLast('/') }
+        }
         for (d in dirs) {
             val path = (if (pfx == "/") "" else pfx) + "/" + d
             val sub = tracks.filter { it.remotePath == path || it.remotePath.startsWith("$path/") }
@@ -2563,7 +2733,7 @@ fun flattenLocalTree(tracks: List<LocalTrackEntity>, prefix: String, openFolders
             out.add(LocalFlatRow.Folder(path, d, depth, sub, isOpen, hasDirect))
             if (isOpen) walk(path, depth + 1)
         }
-        val direct = inPrefix.filter { trackFolderOf(it.remotePath) == pfx }.sortedBy { it.name.lowercase() }
+        val direct = sortLocalTracks(inPrefix.filter { trackFolderOf(it.remotePath) == pfx }, sort, desc)
         for (t in direct) out.add(LocalFlatRow.Track(t, depth))
     }
     walk(prefix, 0)

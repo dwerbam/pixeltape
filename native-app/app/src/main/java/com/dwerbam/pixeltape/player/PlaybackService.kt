@@ -74,6 +74,12 @@ object PlayerState {
         )
         if (next != prev) _state.value = next
     }
+    /** Invalida portada/acento sin tocar título/subtítulo (transiciones del servicio). */
+    fun invalidateCover() {
+        val prev = _state.value
+        if (prev.accentArgb == 0 && !prev.hasCover) return
+        _state.value = prev.copy(accentArgb = 0, hasCover = false)
+    }
     fun publishAccent(argb: Int) {
         if (argb == 0 || _state.value.accentArgb == argb) return
         _state.value = _state.value.copy(accentArgb = argb)
@@ -170,7 +176,17 @@ class PlaybackService : MediaSessionService() {
                 updateNotification()
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                PlayerState.publish(p)
+                // La portada/acento viejos ya no valen; y título/subtítulo se releen del item
+                // ACTUAL (publish sin args reutilizaría los del tema anterior y pisaría a PLAY).
+                PlayerState.invalidateCover()
+                val md = p.currentMediaItem?.mediaMetadata
+                val t = md?.title?.toString().takeUnless { it.isNullOrBlank() }
+                val s = md?.subtitle?.toString().takeUnless { it.isNullOrBlank() }
+                if (t != null || s != null) {
+                    PlayerState.publish(p, t ?: PlayerState._state.value.title, s ?: PlayerState._state.value.subtitle)
+                } else {
+                    PlayerState.publish(p)
+                }
                 updateNotification()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {

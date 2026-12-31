@@ -47,6 +47,10 @@ class ConfigStore private constructor(context: Context) {
 
     // SAF destino (prefs normales, sin secretos).
     private val folderPrefs = appCtx.getSharedPreferences("pixeltape", Context.MODE_PRIVATE)
+
+    // Orden/filtro de listados por pestaña (sin secretos): "NAME|0|ALL" etc.
+    fun listPrefs(key: String): String = folderPrefs.getString(key, "") ?: ""
+    fun setListPrefs(key: String, v: String) { folderPrefs.edit().putString(key, v).apply() }
     var folderTreeUri: String
         get() = folderPrefs.getString("folderTreeUri", "") ?: ""
         set(v) { folderPrefs.edit().putString("folderTreeUri", v).apply() }
