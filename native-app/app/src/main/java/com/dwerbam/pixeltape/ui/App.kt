@@ -88,6 +88,11 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var playbackSource by mutableStateOf("remote")
     var upNextEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
     var recentEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
+    var sleepEndsAtMs by mutableStateOf(0L)
+    var sleepRemainingSec by mutableStateOf(0L)
+    var sleepMode by mutableStateOf("") // "" | "track" | "queue" | minutos
+    private var sleepJob: kotlinx.coroutines.Job? = null
+    private var lastSleepTrackKey: String = ""
     val playListState = androidx.compose.foundation.lazy.LazyListState()
     val localListState = androidx.compose.foundation.lazy.LazyListState()
     val settingsScrollState = androidx.compose.foundation.ScrollState(0)
@@ -377,8 +382,63 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val idx = c.currentMediaItemIndex
         if (upNextEntries.isNotEmpty() && idx in upNextEntries.indices) {
             queueIndex = idx; localIndex = idx
+            // Sleep timer: fin de tema/cola al cambiar de pista.
+            val key = idx.toString() + "|" + upNextEntries[idx].remotePath
+            if (sleepMode.isNotBlank() && lastSleepTrackKey.isNotBlank() && key != lastSleepTrackKey) {
+                when (sleepMode) {
+                    "track" -> { cancelSleepTimer(); c.pause() }
+                    "queue" -> if (idx >= upNextEntries.lastIndex) { cancelSleepTimer() }
+                }
+            }
+            if (sleepMode.isNotBlank()) lastSleepTrackKey = key
         }
         PlayerState.publish(c, PlayerState._state.value.title, PlayerState._state.value.subtitle)
+    }
+
+    fun setSleepTimer(mode: String) {
+        cancelSleepTimer()
+        sleepMode = mode
+        lastSleepTrackKey = ""
+        if (mode.isBlank()) return
+        val mins = mode.toIntOrNull()
+        if (mins != null && mins > 0) {
+            val ends = System.currentTimeMillis() + mins * 60_000L
+            sleepEndsAtMs = ends
+            sleepRemainingSec = mins * 60L
+            sleepJob = scope.launch {
+                while (true) {
+                    delay(1000)
+                    val rem = ((sleepEndsAtMs - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+                    sleepRemainingSec = rem
+                    if (rem <= 0L) {
+                        controller?.pause()
+                        cancelSleepTimer()
+                        break
+                    }
+                }
+            }
+        } else {
+            sleepRemainingSec = 0
+        }
+        setStatus(strings.s_sleepSet + ": " + sleepLabel())
+    }
+
+    fun cancelSleepTimer() {
+        sleepJob?.cancel(); sleepJob = null
+        sleepMode = ""; sleepEndsAtMs = 0L; sleepRemainingSec = 0L; lastSleepTrackKey = ""
+    }
+
+    fun sleepLabel(): String {
+        return when {
+            sleepMode.isBlank() -> strings.s_sleepOff
+            sleepMode == "track" -> strings.s_sleepEndOfTrack
+            sleepMode == "queue" -> strings.s_sleepEndOfQueue
+            sleepRemainingSec > 0 -> {
+                val m = sleepRemainingSec / 60; val s = sleepRemainingSec % 60
+                if (m > 0) "$m:${s.toString().padStart(2, '0')}" else "${s}s"
+            }
+            else -> sleepMode + " min"
+        }
     }
 
     /** Registra un tema recién iniciado en Recientes (deduplicado, máx. 50). */
@@ -1825,6 +1885,43 @@ fun PlayScreen(vm: AppViewModel) {
                     Modifier.weight(1f).padding(start = 4.dp),
                     color = if (vm.repeat != 0) PixelYellow else PixelCyan
                 )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                var sleepOpen by remember { mutableStateOf(false) }
+                PixelButton(
+                    vm.strings.s_sleepTimer + if (vm.sleepMode.isNotBlank()) " ✓ " + vm.sleepLabel() else "",
+                    { sleepOpen = true },
+                    Modifier.width(220.dp),
+                    color = if (vm.sleepMode.isNotBlank()) PixelYellow else PixelCyan,
+                    fontSize = 11
+                )
+                if (sleepOpen) {
+                    AlertDialog(
+                        onDismissRequest = { sleepOpen = false },
+                        containerColor = PixelPanel,
+                        title = { Text(vm.strings.s_sleepTimer, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp) },
+                        text = {
+                            Column {
+                                listOf("" to vm.strings.s_sleepOff, "15" to "15 min", "30" to "30 min", "45" to "45 min", "60" to "60 min", "track" to vm.strings.s_sleepEndOfTrack, "queue" to vm.strings.s_sleepEndOfQueue).forEach { (mode, label) ->
+                                    PixelButton(
+                                        (if (vm.sleepMode == mode) "✓ " else "") + label,
+                                        { vm.setSleepTimer(mode); sleepOpen = false },
+                                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                        color = if (vm.sleepMode == mode) PixelYellow else PixelCyan,
+                                        fontSize = 12
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {},
+                        dismissButton = {
+                            TextButton(onClick = { sleepOpen = false }) {
+                                Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    )
+                }
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {

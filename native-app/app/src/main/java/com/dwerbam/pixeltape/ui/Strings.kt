@@ -53,6 +53,11 @@ class Strings(val lang: AppLang) {
     val s_repeatOff get() = pick(lang, "OFF", "OFF", "OFF", "OFF", "AUS", "OFF")
     val s_repeatAll get() = pick(lang, "ALL", "ALL", "TUTTI", "TOUT", "ALLE", "TUDO")
     val s_repeatOne get() = pick(lang, "ONE", "ONE", "UNO", "UN", "EINS", "UM")
+    val s_sleepTimer get() = pick(lang, "🌙 Sleep", "🌙 Dormir", "🌙 Sonno", "🌙 Sommeil", "🌙 Schlaf", "🌙 Dormir")
+    val s_sleepOff get() = pick(lang, "Off (cancel)", "Off (cancelar)", "Off (annulla)", "Off (annuler)", "Aus (abbrechen)", "Off (cancelar)")
+    val s_sleepEndOfTrack get() = pick(lang, "End of track", "Fin del tema", "Fine brano", "Fin de la piste", "Titelende", "Fim da faixa")
+    val s_sleepEndOfQueue get() = pick(lang, "End of queue", "Fin de la cola", "Fine coda", "Fin de la file", "Warteschlangenende", "Fim da fila")
+    val s_sleepSet get() = pick(lang, "🌙 Sleep timer set", "🌙 Temporizador activado", "🌙 Timer sonno attivo", "🌙 Minuteur activé", "🌙 Schlaf-Timer aktiv", "🌙 Temporizador ativo")
 
     val s_empty get() = pick(lang, "Empty.", "Vacío.", "Vuoto.", "Vide.", "Leer.", "Vazio.")
     val s_noSourcesAdd get() = pick(lang, "No sources. Add one in SETTINGS.", "Sin fuentes. Añade una en AJUSTES.", "Nessuna sorgente. Aggiungine una in IMPOSTAZIONI.", "Aucune source. Ajoutez-en une dans RÉGLAGES.", "Keine Quellen. Fügen Sie eine in EINSTELLUNGEN hinzu.", "Sem fontes. Adicione uma em AJUSTES.")

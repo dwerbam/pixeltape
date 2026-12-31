@@ -194,7 +194,7 @@ P1. **Efectos de reproducción por fuente/tema** — `propuesta` · bajo-medio
      paso de audio; si complica el streaming, aplicar solo a LOCAL).
    - Útil también para audiolibros/charlas en LOCAL, no solo podcasts.
 
-P2. **Sleep timer** — `propuesta` · bajo
+P2. **Sleep timer** — `hecha` (validada en teléfono)
    - Pausar tras X minutos, al terminar el tema/episodio o tras N temas.
    - Simple con un temporizador sobre la cola; sin tocar el servicio.
 
