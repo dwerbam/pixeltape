@@ -62,7 +62,7 @@ dependencies {
     implementation 'androidx.security:security-crypto:1.1.0-alpha06'
 
     // SAF / documentos
-    implementation 'androidx.documentfile:documentfile:1.0.1'
+    implementation 'androidx.documentfile:documentfile:1.1.0'
 
     // QR (generar + escanear integrado con CameraX 1.5.2: .so alineadas a 16 kB)
     implementation 'com.google.zxing:core:3.5.3'
