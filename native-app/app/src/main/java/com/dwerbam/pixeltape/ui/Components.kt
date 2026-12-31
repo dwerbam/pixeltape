@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -318,51 +319,26 @@ fun CassetteView(
                     drawLine(identity.accent, Offset(c.x - 3f * sx, c.y), Offset(c.x + 3f * sx, c.y), 1f)
                     drawLine(identity.accent, Offset(c.x, c.y - 3f * sy), Offset(c.x, c.y + 3f * sy), 1f)
                 }
-            }
-        }
-        Spacer(Modifier.height(5.dp))
-        // Marca/tipo/serie sobre fondo de la carcasa.
-        Box(Modifier.widthIn(max = 520.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(
-                Modifier.fillMaxWidth()
-                    .background(identity.shell)
-                    .border(2.dp, identity.accent)
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "PIXEL TAPE", color = identity.brandText,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = if (identity.bold) FontWeight.Bold else FontWeight.Normal,
-                        fontSize = 12.sp, maxLines = 1
-                    )
-                    Text(
-                        identity.typeLabel, color = identity.onShellText,
-                        fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1
-                    )
-                    Text(
-                        "No " + identity.serial, color = identity.onShellText,
-                        fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1
-                    )
+                // Rótulos pequeños integrados en la carcasa (sin repetir título de abajo).
+                drawContext.canvas.nativeCanvas.apply {
+                    val brandPaint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.rgb((identity.brandText.red * 255).toInt(), (identity.brandText.green * 255).toInt(), (identity.brandText.blue * 255).toInt())
+                        textSize = 11f * sx
+                        typeface = if (identity.bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.MONOSPACE
+                        isAntiAlias = true
+                    }
+                    drawText("PIXEL TAPE", X(18f), Y(53f), brandPaint)
+                    val smallPaint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.rgb((identity.onShellText.red * 255).toInt(), (identity.onShellText.green * 255).toInt(), (identity.onShellText.blue * 255).toInt())
+                        textSize = 9f * sx
+                        typeface = android.graphics.Typeface.MONOSPACE
+                        isAntiAlias = true
+                    }
+                    drawText(identity.typeLabel, X(238f), Y(53f), smallPaint)
+                    drawText("No " + identity.serial, X(238f), Y(178f), smallPaint)
                 }
             }
         }
-        Spacer(Modifier.height(3.dp))
-        Box(Modifier.widthIn(max = 520.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(Modifier.background(identity.labelBg).padding(horizontal = 10.dp, vertical = 3.dp)) {
-                Text(
-                    albumKey.take(42), color = identity.labelText,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = if (identity.bold) FontWeight.Bold else FontWeight.Normal,
-                    fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center
-                )
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        TickerText(displayTitle(title), color = PixelYellow, fontSize = 12.sp, textAlign = TextAlign.Center)
     }
 }
 
