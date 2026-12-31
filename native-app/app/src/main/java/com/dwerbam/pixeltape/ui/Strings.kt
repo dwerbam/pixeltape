@@ -231,6 +231,11 @@ class Strings(val lang: AppLang) {
     val s_podcastDeleteAllDownloads get() = pick(lang, "Delete all downloads of this channel", "Borrar todas las descargas del canal", "Elimina tous les scaricati del canale", "Supprimer tous les téléchargements de la chaîne", "Alle Downloads dieses Kanals löschen", "Excluir todos os downloads do canal")
     val s_podcastMarkAllNew get() = pick(lang, "Mark latest 3 as new", "Marcar los 3 últimos como nuevos", "Segna gli ultimi 3 come nuovi", "Marquer les 3 derniers comme nouveaux", "Letzte 3 als neu markieren", "Marcar os 3 últimos como novos")
     val s_podcastApplyPlayedDelete get() = pick(lang, "Apply played-auto-delete now", "Aplicar borrado de escuchados ya", "Applica eliminazione ascoltati ora", "Appliquer la suppression des écoutés maintenant", "Gehört-Löschen jetzt anwenden", "Aplicar exclusão de ouvidos agora")
+    val s_podcastMyChannels get() = pick(lang, "MY CHANNELS", "MIS CANALES", "I MIEI CANALI", "MES CHAÎNES", "MEINE KANÄLE", "MEUS CANAIS")
+    val s_podcastNewUnplayed get() = pick(lang, "NEW & UNPLAYED", "NUEVOS SIN ESCUCHAR", "NUOVI NON ASCOLTATI", "NOUVEAUX NON ÉCOUTÉS", "NEU & UNGEHÖRT", "NOVOS NÃO OUVIDOS")
+    val s_podcastOnlineOnly get() = pick(lang, "Online only", "Solo online", "Solo online", "En ligne seulement", "Nur online", "Só online")
+    val s_podcastSearchResults get() = pick(lang, "SEARCH RESULTS", "RESULTADOS DE BÚSQUEDA", "RISULTATI DI RICERCA", "RÉSULTATS DE RECHERCHE", "SUCHERGEBNISSE", "RESULTADOS DA PESQUISA")
+    val s_podcastCloseSearch get() = pick(lang, "✕ Close search", "✕ Cerrar búsqueda", "✕ Chiudi ricerca", "✕ Fermer la recherche", "✕ Suche schließen", "✕ Fechar pesquisa")
     val s_language get() = pick(lang, "LANGUAGE", "IDIOMA", "LINGUA", "LANGUE", "SPRACHE", "IDIOMA")
 
     val s_certTitle get() = pick(lang, "🔒 Unverified certificate", "🔒 Certificado no verificado", "🔒 Certificato non verificato", "🔒 Certificat non vérifié", "🔒 Nicht verifiziertes Zertifikat", "🔒 Certificado não verificado")

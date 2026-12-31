@@ -123,6 +123,12 @@ fun PodcastsScreen(vm: AppViewModel) {
 
     val channelOpen = vm.podcastSelectedFeedId.isNotBlank() && vm.podcastFeeds.isNotEmpty()
     val selectedFeed = vm.podcastFeeds.firstOrNull { it.id == vm.podcastSelectedFeedId }
+    val feedById = remember(vm.podcastFeeds) { vm.podcastFeeds.associateBy { it.id } }
+    val mixedNewUnplayed = remember(vm.podcastEpisodesByFeed, vm.podcastSelectedFeedId) {
+        vm.podcastEpisodesByFeed.values.flatten()
+            .filter { it.isNew && it.playedAtMs == 0L }
+            .sortedByDescending { it.pubDateMs }
+    }
 
     if (channelOpen && selectedFeed != null) {
         PodcastChannelScreen(vm, selectedFeed, coverBitmaps, { k, u -> loadCover(k, u) }) {
@@ -145,25 +151,44 @@ fun PodcastsScreen(vm: AppViewModel) {
                         Text(vm.strings.s_podcastTapChannel, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(bottom = 6.dp))
                     }
                     if (vm.podcastSearchOpen) {
-                        Text(vm.strings.s_podcastSearchHint, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(bottom = 6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = vm.podcastSearchQuery,
-                                onValueChange = { vm.podcastSearchQuery = it },
-                                placeholder = { Text(vm.strings.s_podcastSearch, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).padding(end = 6.dp),
-                                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            )
-                            PixelButton("🔎", { vm.searchPodcastsDirectory() }, Modifier.height(48.dp), color = PixelYellow)
-                        }
-                        if (vm.podcastSearchLoading) {
-                            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.size(16.dp), color = PixelYellow, strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(vm.strings.s_loading, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                        // Bloque de búsqueda separado, con forma clara de quitarlo de la pantalla.
+                        PixelFrame(Modifier.fillMaxWidth().padding(bottom = 10.dp), border = PixelYellow) {
+                            Column {
+                                Text(vm.strings.s_podcastSearchHint, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(bottom = 6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = vm.podcastSearchQuery,
+                                        onValueChange = { vm.podcastSearchQuery = it },
+                                        placeholder = { Text(vm.strings.s_podcastSearch, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                        textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                    )
+                                    PixelButton("🔎", { vm.searchPodcastsDirectory() }, Modifier.height(48.dp), color = PixelYellow)
+                                }
+                                if (vm.podcastSearchLoading) {
+                                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(Modifier.size(16.dp), color = PixelYellow, strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(vm.strings.s_loading, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                    }
+                                }
+                                PixelButton(
+                                    vm.strings.s_podcastCloseSearch,
+                                    {
+                                        vm.podcastSearchOpen = false
+                                        vm.podcastSearchQuery = ""
+                                        vm.podcastSearchResults = emptyList()
+                                    },
+                                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                                    color = PixelMagenta,
+                                    fontSize = 11
+                                )
                             }
                         }
+                    }
+                    if (vm.podcastFeeds.isNotEmpty()) {
+                        Text(vm.strings.s_podcastMyChannels, color = PixelYellow, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
                     }
                 }
             }
@@ -237,6 +262,13 @@ fun PodcastsScreen(vm: AppViewModel) {
                 }
             }
             if (vm.podcastSearchOpen && vm.podcastSearchResults.isNotEmpty()) {
+                item(key = "podcasts:search-header") {
+                    Text(
+                        vm.strings.s_podcastSearchResults + " · " + vm.podcastSearchResults.size,
+                        color = PixelYellow, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                        modifier = Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)
+                    )
+                }
                 items(vm.podcastSearchResults, key = { "search:${it.feedUrl}" }) { r ->
                     Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(vertical = 3.dp)) {
                         PixelFrame(Modifier.fillMaxWidth(), border = PixelCyan) {
@@ -267,6 +299,34 @@ fun PodcastsScreen(vm: AppViewModel) {
                                 )
                             }
                         }
+                    }
+                }
+            }
+            if (vm.podcastSearchOpen && vm.podcastSearchResults.isEmpty() && !vm.podcastSearchLoading) {
+                item(key = "podcasts:search-empty") {
+                    Text(vm.strings.s_noResults, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
+                }
+            }
+            // Mezclado: episodios nuevos sin escuchar de todos los canales (con portada del canal).
+            if (mixedNewUnplayed.isNotEmpty() && !vm.podcastSearchOpen) {
+                item(key = "podcasts:mixed-header") {
+                    Text(
+                        vm.strings.s_podcastNewUnplayed + " · " + mixedNewUnplayed.size,
+                        color = PixelYellow, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                        modifier = Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(top = 12.dp, bottom = 4.dp)
+                    )
+                }
+                items(mixedNewUnplayed.take(50), key = { "mixed:${it.episodeKey}" }) { ep ->
+                    val feed = feedById[ep.feedId]
+                    if (feed != null) {
+                        PodcastEpisodeRow(
+                            vm = vm,
+                            ep = ep,
+                            feed = feed,
+                            coverBitmap = coverBitmaps["feed:" + feed.id],
+                            onCoverNeeded = { loadCover("feed:" + feed.id, feed.artworkUrl) },
+                            showFeedTitle = true
+                        )
                     }
                 }
             }
@@ -463,8 +523,19 @@ fun PodcastChannelScreen(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun PodcastEpisodeRow(vm: AppViewModel, ep: PodcastEpisodeEntity, feed: PodcastFeedEntity) {
+fun PodcastEpisodeRow(
+    vm: AppViewModel,
+    ep: PodcastEpisodeEntity,
+    feed: PodcastFeedEntity,
+    coverBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+    onCoverNeeded: (() -> Unit)? = null,
+    showFeedTitle: Boolean = false
+) {
     var menu by remember(ep.episodeKey) { mutableStateOf(false) }
+    val artUrl = ep.artworkUrl.ifBlank { feed.artworkUrl }
+    LaunchedEffect(ep.episodeKey, artUrl) {
+        if (coverBitmap == null && !artUrl.isBlank()) onCoverNeeded?.invoke()
+    }
     Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 2.dp)) {
         Row(
             Modifier.fillMaxWidth()
@@ -475,7 +546,15 @@ fun PodcastEpisodeRow(vm: AppViewModel, ep: PodcastEpisodeEntity, feed: PodcastF
                 .padding(vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Portada del canal/episodio: identifica visualmente cada fila.
+            if (coverBitmap != null) {
+                CoverImage(coverBitmap, vm.strings.s_cover, Modifier.size(44.dp).border(2.dp, PixelCyan))
+                Spacer(Modifier.width(10.dp))
+            }
             Column(Modifier.weight(1f)) {
+                if (showFeedTitle) {
+                    Text(feed.title.ifBlank { feed.feedUrl }, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (ep.isNew) {
                         Box(Modifier.background(PixelMagenta).padding(horizontal = 4.dp, vertical = 2.dp)) {
@@ -483,6 +562,17 @@ fun PodcastEpisodeRow(vm: AppViewModel, ep: PodcastEpisodeEntity, feed: PodcastF
                         }
                         Spacer(Modifier.width(6.dp))
                     }
+                    // Marca de estado: verde descargado, cian online.
+                    Box(
+                        Modifier.background(if (ep.downloaded) PixelGreen else PixelCyan)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            if (ep.downloaded) "⬇ " + vm.strings.s_podcastDownloaded else "☁ " + vm.strings.s_podcastOnlineOnly,
+                            color = Color.Black, fontFamily = FontFamily.Monospace, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         ep.title.ifBlank { ep.guid },
                         color = if (ep.playedAtMs > 0) PixelMuted else Color(0xFFE8E6FF),
@@ -496,7 +586,6 @@ fun PodcastEpisodeRow(vm: AppViewModel, ep: PodcastEpisodeEntity, feed: PodcastF
                 val dur = fmtDurationSec(ep.durationSec)
                 if (dur.isNotBlank()) metaParts += dur
                 if (ep.enclosureLength > 0) metaParts += fmtSize(ep.enclosureLength)
-                if (ep.downloaded) metaParts += "⬇ " + vm.strings.s_podcastDownloaded
                 if (ep.playedAtMs > 0) metaParts += "✔ " + vm.strings.s_podcastPlayed
                 else if (ep.playPositionMs > 0) metaParts += fmtTime(ep.playPositionMs / 1000.0)
                 Text(metaParts.joinToString(" · "), color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
