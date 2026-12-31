@@ -105,8 +105,8 @@ R3. **Carga de portada sin bloquear PLAY** — `hecha` (validada en teléfono, c
 
 ## Funcionales (propuestas — revisar)
 
-F1. **Podcasts (RSS)** — `propuesta` · esfuerzo: medio-alto
-   Pensado como fuente nueva, no como carpeta WebDAV:
+F1. **Podcasts (RSS)** — `hecha` en rama `feat/podcasts` (pendiente validación en teléfono; verificada en emulador con feed real) · esfuerzo: medio-alto
+  Pensado como fuente nueva, no como carpeta WebDAV:
    - **Modelo**: suscripción = URL de feed RSS/Atom + título/imagen del
      feed. Episodio = título, fecha, duración, enclosure (URL de audio),
      miniatura del episodio si existe. Sin descarga local obligatoria:
@@ -135,7 +135,7 @@ F2. **Historial / “Recientes”** — `hecha` (validada en teléfono)
      bajo la cola o en una sección de EXPLORAR; tocar reproduce.
    - Ganancia: volver a lo último sin recordar carpeta.
 
-F3. **Filtros y ordenación en EXPLORAR/LOCAL** — `propuesta` · esfuerzo: bajo
+F3. **Filtros y ordenación en EXPLORAR/LOCAL** — `hecha` (commit `9135fd3`)
    - Ordenar por nombre/fecha/tamaño y filtrar por tipo
      (audio/lista/carpeta/imagen), persistido por pestaña.
    - Ganancia: bibliotecas grandes sin abrir cada carpeta a mano.
@@ -160,7 +160,7 @@ F4. **Compartir fuente por QR** — `hecha` (validada en teléfono)
    - Riesgo: fuga accidental de clave si se incluye; mitigar con el
      aviso y el defecto sin clave.
 
-F5. **Podcasts: directorio y buscador de feeds** — `propuesta` (amplía F1, a decidir con el usuario)
+F5. **Podcasts: directorio y buscador de feeds** — `hecha` en rama `feat/podcasts` (5ª tab PODCASTS; iTunes principal + gPodder complementario; país ES/US según idioma; refresh al abrir con ETag + botón Refresh) (amplía F1)
    - Para descubrir RSS hace falta directorio: buscador integrado con
      un índice curado (sin cuenta) + búsqueda por URL directa.
    - **Fuentes de índice a evaluar** (sin scraping de plataformas
@@ -187,7 +187,7 @@ adaptadas a PIXEL TAPE (música propia + podcasts RSS); lo demás, no.
 
 ### Clonar / adaptar (propuestas)
 
-P1. **Efectos de reproducción por fuente/tema** — `propuesta` · bajo-medio
+P1. **Efectos de reproducción por fuente/tema** — `hecha` en rama `feat/podcasts` (por canal de podcast: velocidad 0.5x–3x, recorte de silencios suave/medio/agresivo con `SilenceSkippingAudioProcessor` de Media3 y boost PCM −12/+6 dB con procesador propio; se aplica en `PlaybackService.onMediaItemTransition` según `mediaId=podcast:<feedId>|<guid>`. En música normal se restablece a 1x/sin recorte/boost 0)
    - Velocidad 0.5x–3x (pasos 0.1x), **recortar silencios** (suave/medio/agresivo)
      y **boost de volumen**, global y por fuente/carpeta/podcast.
    - En ExoPlayer: `setPlaybackSpeed` + `AudioProcessor` (silencios requiere
@@ -204,23 +204,23 @@ P3. **Bookmarks por posición** — `propuesta` · bajo-medio
      (mediaId/ruta, posición ms, nota, fecha).
    - En Pocket Casts es de pago (Plus); aquí sería local y simple.
 
-P4. **Salto ±30s/±10s y skip intro/outro por fuente** — `propuesta` · bajo
+P4. **Salto ±30s/±10s y skip intro/outro por fuente** — `descartada` (31/12/2026: el usuario no vio utilidad en la variante por fuente/carpeta; los botones fijos −10s/+30s se mantienen. El skip intro/outro quedó como ajuste por canal de podcast dentro de P1)
    - Botones de salto configurable (p. ej. −10s/+30s) junto a prev/next
      y “saltar primeros/últimos X s” por carpeta, fuente o podcast.
    - Barato: seek relativo + offset al empezar cada MediaItem.
 
-P5. **Capítulos** — `propuesta` · medio (solo podcasts)
-   - Leer capítulos del feed (Podcasting 2.0 / ID3) y navegar/saltar
-     entre ellos en PLAY, con mini-lista. Sin capítulos: invisible.
+P5. **Capítulos** — `hecha` en rama `feat/podcasts` (solo podcasts)
+  - Leer capítulos del feed (Podcasting 2.0 `podcast:chapters` JSON) y navegar/saltar
+    entre ellos en PLAY, con mini-lista. Sin capítulos: invisible.
    - Depende de F1 (podcasts); en música propia, inútil salvo MP3 con
      capítulos embebidos (raro).
 
-P6. **Smart Playlists / filtros guardados** — `propuesta` · medio
+P6. **Smart Playlists / filtros guardados** — `hecha` en rama `feat/podcasts` (filtros de episodios por canal Todos/Nuevos/Sin escuchar/Descargados + auto-descarga y reciclado por canal; las playlists con reglas generales siguen como propuesta aparte)
    - Listas con reglas (no vistas, <25 min, por fuente/carpeta, favoritas)
      que se rellenan solas; “Reproducir todo” y auto-descarga opcional
      de lo primero de la lista (como los filtros de Pocket Casts).
    - Encaja con F2 (recientes) y F3 (filtros de EXPLORAR/LOCAL).
-   - **Auto-descarga tipo Pocket Casts** (nota usuario 30/12/2026):
+   - **Auto-descarga tipo Pocket Casts** — `hecha` en rama `feat/podcasts` (por canal: auto-descargar novedades solo Wi-Fi opcional, límite GB, guardar máx. N episodios y reciclado borrando los más antiguos; borrado automático tras escuchar y por antigüedad)
      al aparecer capítulos/episodios nuevos, descargar solo hasta un
      límite por feed/fuente — nº máximo de episodios, cuota en GB y/o
      borrar automáticamente los más antiguos (por antigüedad o por
