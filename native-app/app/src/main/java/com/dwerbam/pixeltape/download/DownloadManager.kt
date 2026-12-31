@@ -21,6 +21,7 @@ class DownloadManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+    private val podcastHttp = com.dwerbam.pixeltape.podcast.PodcastHttpClient()
 
     fun tmpFileFor(item: DlItemEntity): File {
         val dir = File(context.cacheDir, "pixeltape-dl").apply { mkdirs() }
@@ -40,7 +41,7 @@ class DownloadManager(
         config.dao.upsertJob(job)
         fresh.forEachIndexed { idx, e ->
             val src = config.sourceById(e.sourceId) ?: config.activeSource()
-            val localId = localIdFor(src, e.remotePath)
+            val localId = if (e.sourceId.startsWith("podcast:")) localIdForPodcast(e.sourceId, e.remotePath) else localIdFor(src, e.remotePath)
             config.dao.upsertItem(DlItemEntity(
                 id = job.id + "|" + localId,
                 jobId = job.id, seq = idx, localId = localId,
@@ -59,6 +60,46 @@ class DownloadManager(
         if (isAlreadyPendingOrLocal(e)) return null
         return enqueueEntries(listOf(e), if (e.isPlaylist()) "playlist" else "track", e.name, e.remotePath)
     }
+
+    /** Descarga directa por URL (podcasts): crea entrada de podcast sintética y la encola. */
+    suspend fun enqueuePodcastEpisode(episode: com.dwerbam.pixeltape.data.PodcastEpisodeEntity): DlJobEntity? {
+        val feed = config.dao.getPodcastFeed(episode.feedId)
+        val entry = podcastEntryFor(episode, feed)
+        android.util.Log.i("PixelTapeDl", "enqueuePodcastEpisode feed=${episode.feedId} entry=${entry?.remotePath} feedFound=${feed != null}")
+        if (entry == null) return null
+        if (isAlreadyPendingOrLocal(entry)) {
+            android.util.Log.i("PixelTapeDl", "enqueuePodcastEpisode ya pendiente/local ${entry.remotePath}")
+            return null
+        }
+        return enqueueEntries(listOf(entry), "track", episode.title.ifBlank { entry.name }, entry.remotePath)
+    }
+
+    fun podcastEntryFor(episode: com.dwerbam.pixeltape.data.PodcastEpisodeEntity, feed: com.dwerbam.pixeltape.data.PodcastFeedEntity?): RemoteEntry? {
+        val url = episode.enclosureUrl.trim()
+        if (url.isBlank()) return null
+        val name = sanitizePodcastName(episode.title.ifBlank { url.substringAfterLast('/').substringBefore('?') })
+        val ext = extOf(url.substringBefore('?')).ifBlank { extOf(episode.enclosureType) }.ifBlank { "mp3" }
+        val remotePath = "/Podcasts/" + sanitizePodcastName(feed?.title?.ifBlank { "Podcast" } ?: "Podcast") + "/" + ensureExt(name, ext)
+        return RemoteEntry(
+            name = ensureExt(name, ext),
+            remotePath = remotePath,
+            fullPath = url,
+            isDir = false,
+            size = episode.enclosureLength.takeIf { it > 0 },
+            ext = ext,
+            sourceId = if (episode.feedId.startsWith("podcast:")) episode.feedId else "podcast:" + episode.feedId,
+            sourceName = feed?.title.orEmpty()
+        )
+    }
+
+    private fun ensureExt(name: String, ext: String): String {
+        val e = ext.lowercase().trimStart('.')
+        if (e.isBlank()) return name
+        return if (name.lowercase().endsWith(".$e")) name else "$name.$e"
+    }
+
+    private fun sanitizePodcastName(s: String): String =
+        s.replace(Regex("[/\\\\:*?\"<>|]"), "_").replace(Regex("\\s+"), " ").trim().ifBlank { "episode" }.take(120)
 
     suspend fun enqueueFolder(folder: RemoteEntry, lister: suspend (Source, String) -> List<RemoteEntry>): Boolean {
         val src = config.sourceById(folder.sourceId)
@@ -83,6 +124,7 @@ class DownloadManager(
         val base = src?.id ?: (src?.let { sourceKeyFor(it) } ?: "")
         return "$base|$remotePath"
     }
+    private fun localIdForPodcast(sourceId: String, remotePath: String): String = "$sourceId|$remotePath"
     private fun sourceKeyFor(src: Source) = if (src.protocol == Protocol.SFTP) src.bridgeUrl else src.url
 
     /** localIds activos (en cola/pausado) y ya guardados; usados para deduplicar. */
@@ -101,11 +143,15 @@ class DownloadManager(
     }
 
     private fun pendingOrLocalId(e: RemoteEntry, active: Set<String>, local: Set<String>): String? {
+        val podcast = e.sourceId.startsWith("podcast:")
         val src = config.sourceById(e.sourceId) ?: config.activeSource()
-        val current = localIdFor(src, e.remotePath)
+        val current = if (podcast) localIdForPodcast(e.sourceId, e.remotePath) else localIdFor(src, e.remotePath)
         if (current in local || current in active) return current
-        val legacy = ((src?.let { sourceKeyFor(it) } ?: "") + "|" + e.remotePath)
-        if (legacy in local || legacy in active) return legacy
+        // Legacy solo para fuentes reales (no podcast): evita falsos positivos por URL de la fuente activa.
+        if (!podcast) {
+            val legacy = ((src?.let { sourceKeyFor(it) } ?: "") + "|" + e.remotePath)
+            if (legacy in local || legacy in active) return legacy
+        }
         return null
     }
 
@@ -114,7 +160,7 @@ class DownloadManager(
         val seen = mutableSetOf<String>()
         return entries.filter { e ->
             val src = config.sourceById(e.sourceId) ?: config.activeSource()
-            val id = localIdFor(src, e.remotePath)
+            val id = if (e.sourceId.startsWith("podcast:")) localIdForPodcast(e.sourceId, e.remotePath) else localIdFor(src, e.remotePath)
             if (pendingOrLocalId(e, active, local) != null) return@filter false
             seen.add(id)
         }
@@ -291,14 +337,16 @@ class DownloadManager(
         var item = itemIn
         item = item.copy(status = "running", updatedAt = System.currentTimeMillis())
         config.dao.upsertItem(item)
-        val src = config.sourceById(item.sourceId) ?: config.activeSource()
-            ?: run {
-                config.dao.upsertItem(item.copy(status = "error", error = "Sin fuente configurada."))
-                return "error"
-            }
+        val isPodcast = item.sourceId.startsWith("podcast:")
+        val src = if (isPodcast) null else config.sourceById(item.sourceId) ?: config.activeSource()
+        if (!isPodcast && src == null) {
+            config.dao.upsertItem(item.copy(status = "error", error = "Sin fuente configurada."))
+            return "error"
+        }
         val exists = config.dao.getTracksOnce().any { it.id == item.localId }
         if (exists && item.received == 0L) {
             config.dao.upsertItem(item.copy(status = "done", received = item.size ?: item.received, updatedAt = System.currentTimeMillis()))
+            if (isPodcast) markPodcastDownloaded(item, item.size ?: 0L)
             return "done"
         }
         val target = tmpFileFor(item)
@@ -307,7 +355,11 @@ class DownloadManager(
             try {
                 val startByte = if (target.exists()) target.length() else 0L
                 val entry = RemoteEntry(item.name, item.remotePath, item.fullPath, false, item.size, item.ext, item.sourceId, item.sourceName)
-                when (src.protocol) {
+                if (isPodcast) {
+                    downloadHttpRange(item.fullPath.ifBlank { item.remotePath }, target, startByte) { got, _ ->
+                        item = item.copy(received = got)
+                    }
+                } else when (src!!.protocol) {
                     Protocol.WEBDAV -> {
                         webdav.downloadToFile(src, entry.fullPath.ifBlank { entry.remotePath }, target, startByte) { got, _ ->
                             item = item.copy(received = got)
@@ -320,6 +372,7 @@ class DownloadManager(
                 // Completado: guardar en SAF o caché.
                 storeCompleted(src, item, target)
                 config.dao.upsertItem(item.copy(status = "done", received = target.length(), size = target.length(), dlFilePath = target.absolutePath, error = null, updatedAt = System.currentTimeMillis()))
+                if (isPodcast) markPodcastDownloaded(item, target.length())
                 return "done"
             } catch (e: Exception) {
                 val curJob = config.dao.getJobsOnce().firstOrNull { it.id == job.id }
@@ -363,7 +416,7 @@ class DownloadManager(
         return s.contains("quota") || s.contains("nospc") || s.contains("no space") || s.contains("insufficient")
     }
 
-    private suspend fun storeCompleted(src: Source, item: DlItemEntity, tmp: File) {
+    private suspend fun storeCompleted(src: Source?, item: DlItemEntity, tmp: File) {
         val size = tmp.length()
         val treeUriStr = config.folderTreeUri
         if (treeUriStr.isNotBlank()) {
@@ -371,7 +424,7 @@ class DownloadManager(
             if (ok) {
                 config.dao.upsertTrack(LocalTrackEntity(
                     id = item.localId, name = item.name, remotePath = item.remotePath,
-                    server = sourceKeyFor(src), sourceId = src.id, sourceName = src.label(),
+                    server = src?.let { sourceKeyFor(it) } ?: item.sourceId, sourceId = src?.id ?: item.sourceId, sourceName = src?.label() ?: item.sourceName,
                     ext = item.ext, size = size, storage = "fs", treeUri = treeUriStr,
                     addedAt = System.currentTimeMillis()
                 ))
@@ -381,10 +434,132 @@ class DownloadManager(
         }
         config.dao.upsertTrack(LocalTrackEntity(
             id = item.localId, name = item.name, remotePath = item.remotePath,
-            server = sourceKeyFor(src), sourceId = src.id, sourceName = src.label(),
+            server = src?.let { sourceKeyFor(it) } ?: item.sourceId, sourceId = src?.id ?: item.sourceId, sourceName = src?.label() ?: item.sourceName,
             ext = item.ext, size = size, storage = "cache", cachePath = tmp.absolutePath,
             addedAt = System.currentTimeMillis()
         ))
+    }
+
+    private suspend fun downloadHttpRange(url: String, target: File, startByte: Long, onProgress: (Long, Long) -> Unit) {
+        val client = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+        val reqBuilder = okhttp3.Request.Builder().url(url).header("User-Agent", "PIXEL TAPE/1.1 podcast")
+        if (startByte > 0) reqBuilder.header("Range", "bytes=$startByte-")
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val ok = resp.isSuccessful || resp.code == 206
+            if (!ok) throw IllegalStateException("HTTP ${resp.code}")
+            val partial = resp.code == 206 && startByte > 0
+            val body = resp.body ?: throw IllegalStateException("Respuesta vacía")
+            val totalNow = if (partial) startByte + (resp.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: (startByte + body.contentLength().coerceAtLeast(0L))) else body.contentLength().takeIf { it >= 0 } ?: -1L
+            val out = java.io.FileOutputStream(target, partial)
+            body.byteStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                var got = if (partial) startByte else 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    got += n
+                    onProgress(got, totalNow)
+                }
+                out.flush()
+            }
+        }
+    }
+
+    private suspend fun markPodcastDownloaded(item: DlItemEntity, size: Long) {
+        runCatching {
+            val feedId = item.sourceId.removePrefix("podcast:")
+            val episodes = config.dao.getPodcastEpisodesOf(feedId)
+            val ep = episodes.firstOrNull { it.localId == item.localId }
+                ?: episodes.firstOrNull { normalizePodcastRemote(it, feedId) == item.remotePath }
+                ?: return
+            config.dao.upsertPodcastEpisode(ep.copy(downloaded = true, localId = item.localId))
+            // Reciclado tras descarga (límite por canal).
+            recyclePodcastFeed(feedId)
+        }
+    }
+
+    private suspend fun normalizePodcastRemote(ep: com.dwerbam.pixeltape.data.PodcastEpisodeEntity, feedId: String): String {
+        val feed = runCatching { config.dao.getPodcastFeed(feedId) }.getOrNull()
+        val feedTitle = sanitizePodcastName(feed?.title?.ifBlank { "Podcast" } ?: "Podcast")
+        val name = sanitizePodcastName(ep.title.ifBlank { ep.enclosureUrl.substringAfterLast('/').substringBefore('?') })
+        val ext = extOf(ep.enclosureUrl.substringBefore('?')).ifBlank { "mp3" }.lowercase()
+        val fileName = if (name.lowercase().endsWith(".$ext")) name else "$name.$ext"
+        return "/Podcasts/$feedTitle/$fileName"
+    }
+
+    /** Reciclado automático por canal: mantiene como máximo N episodios y borra los más antiguos si excede la cuota. */
+    suspend fun recyclePodcastFeed(feedId: String) {
+        runCatching {
+            val feed = config.dao.getPodcastFeed(feedId) ?: return
+            val effects = com.dwerbam.pixeltape.podcast.PodcastEffects.fromJson(feed.effectsJson)
+            val episodes = config.dao.getPodcastEpisodesOf(feedId)
+            val downloaded = episodes.filter { it.downloaded && it.localId.isNotBlank() }
+                .sortedByDescending { it.pubDateMs }
+            var toDelete = mutableListOf<com.dwerbam.pixeltape.data.PodcastEpisodeEntity>()
+            if (effects.keepMaxEpisodes > 0 && downloaded.size > effects.keepMaxEpisodes) {
+                toDelete += downloaded.drop(effects.keepMaxEpisodes)
+            }
+            if (effects.downloadLimitGb > 0.0) {
+                val limitBytes = (effects.downloadLimitGb * 1024 * 1024 * 1024).toLong()
+                val kept = downloaded.filter { it !in toDelete }
+                var total = kept.sumOf { config.dao.getTracksOnce().firstOrNull { t -> t.id == it.localId }?.size ?: it.enclosureLength }
+                if (total > limitBytes) {
+                    val oldestFirst = kept.sortedBy { it.pubDateMs }
+                    for (ep in oldestFirst) {
+                        if (total <= limitBytes) break
+                        toDelete += ep
+                        total -= (config.dao.getTracksOnce().firstOrNull { t -> t.id == ep.localId }?.size ?: ep.enclosureLength)
+                    }
+                }
+            }
+            for (ep in toDelete) {
+                deletePodcastEpisodeFile(ep)
+            }
+        }
+    }
+
+    suspend fun deletePodcastEpisodeFile(ep: com.dwerbam.pixeltape.data.PodcastEpisodeEntity) {
+        runCatching {
+            val localId = ep.localId
+            if (localId.isNotBlank()) {
+                val track = config.dao.getTracksOnce().firstOrNull { it.id == localId }
+                if (track != null) {
+                    config.dao.deleteTrack(track.id)
+                    if (track.storage == "cache") runCatching { File(track.cachePath).delete() }
+                    if (track.storage == "fs" && track.treeUri.isNotBlank()) {
+                        runCatching {
+                            val root = DocumentFile.fromTreeUri(context, Uri.parse(track.treeUri))
+                            var dir: DocumentFile? = root
+                            val segs = track.remotePath.split("/").filter { it.isNotEmpty() }
+                            for (seg in segs.dropLast(1)) dir = dir?.findFile(seg)
+                            dir?.findFile(segs.lastOrNull().orEmpty())?.delete()
+                        }
+                    }
+                }
+            }
+            config.dao.upsertPodcastEpisode(ep.copy(downloaded = false, localId = ""))
+        }
+    }
+
+    /** Borra episodios ya escuchados según ajuste del canal (se llama al terminar un episodio). */
+    suspend fun applyAutoDeletePlayed(episodeKey: String) {
+        runCatching {
+            val ep = config.dao.getPodcastEpisode(episodeKey) ?: return
+            val feed = config.dao.getPodcastFeed(ep.feedId) ?: return
+            val effects = com.dwerbam.pixeltape.podcast.PodcastEffects.fromJson(feed.effectsJson)
+            val now = System.currentTimeMillis()
+            if (effects.autoDeletePlayed && ep.playedAtMs > 0) deletePodcastEpisodeFile(ep)
+            if (effects.autoDeleteAfterDays > 0 && ep.playedAtMs > 0) {
+                val ageDays = (now - ep.playedAtMs) / (24L * 60 * 60 * 1000L)
+                if (ageDays >= effects.autoDeleteAfterDays) deletePodcastEpisodeFile(ep)
+            }
+        }
     }
 
     private fun copyToSaf(treeUri: Uri, remotePath: String, srcFile: File): Boolean {

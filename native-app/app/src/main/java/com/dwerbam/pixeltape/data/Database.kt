@@ -1,6 +1,8 @@
 package com.dwerbam.pixeltape.data
 
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "sources")
@@ -122,12 +124,49 @@ interface PixelDao {
     @Upsert suspend fun upsertItem(i: DlItemEntity)
     @Query("DELETE FROM dl_jobs WHERE id = :id") suspend fun deleteJob(id: String)
     @Query("DELETE FROM dl_items WHERE jobId = :jobId") suspend fun deleteItemsOf(jobId: String)
+
+    // Podcasts (F1)
+    @Query("SELECT * FROM podcast_feeds ORDER BY title ASC")
+    fun observePodcastFeeds(): Flow<List<PodcastFeedEntity>>
+    @Query("SELECT * FROM podcast_feeds ORDER BY title ASC")
+    suspend fun getPodcastFeedsOnce(): List<PodcastFeedEntity>
+    @Query("SELECT * FROM podcast_feeds WHERE id = :id")
+    suspend fun getPodcastFeed(id: String): PodcastFeedEntity?
+    @Upsert suspend fun upsertPodcastFeed(f: PodcastFeedEntity)
+    @Query("DELETE FROM podcast_feeds WHERE id = :id") suspend fun deletePodcastFeed(id: String)
+    @Query("DELETE FROM podcast_episodes WHERE feedId = :feedId") suspend fun deletePodcastEpisodesOf(feedId: String)
+
+    @Query("SELECT * FROM podcast_episodes WHERE feedId = :feedId ORDER BY pubDateMs DESC, firstSeenAt DESC")
+    fun observePodcastEpisodes(feedId: String): Flow<List<PodcastEpisodeEntity>>
+    @Query("SELECT * FROM podcast_episodes WHERE feedId = :feedId ORDER BY pubDateMs DESC, firstSeenAt DESC")
+    suspend fun getPodcastEpisodesOf(feedId: String): List<PodcastEpisodeEntity>
+    @Query("SELECT * FROM podcast_episodes ORDER BY pubDateMs DESC")
+    suspend fun getAllPodcastEpisodesOnce(): List<PodcastEpisodeEntity>
+    @Query("SELECT * FROM podcast_episodes WHERE episodeKey = :key")
+    suspend fun getPodcastEpisode(key: String): PodcastEpisodeEntity?
+    @Query("SELECT * FROM podcast_episodes WHERE enclosureUrl = :url LIMIT 1")
+    suspend fun getPodcastEpisodeByUrl(url: String): PodcastEpisodeEntity?
+    @Upsert suspend fun upsertPodcastEpisode(e: PodcastEpisodeEntity)
+    @Query("DELETE FROM podcast_episodes WHERE episodeKey = :key") suspend fun deletePodcastEpisode(key: String)
 }
 
 @Database(
-    entities = [SourceEntity::class, LocalTrackEntity::class, DlJobEntity::class, DlItemEntity::class],
-    version = 1, exportSchema = false
+    entities = [SourceEntity::class, LocalTrackEntity::class, DlJobEntity::class, DlItemEntity::class, PodcastFeedEntity::class, PodcastEpisodeEntity::class],
+    version = 2, exportSchema = false
 )
 abstract class PixelDatabase : RoomDatabase() {
     abstract fun dao(): PixelDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `podcast_feeds` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `author` TEXT NOT NULL, `description` TEXT NOT NULL, `feedUrl` TEXT NOT NULL, `artworkUrl` TEXT NOT NULL, `language` TEXT NOT NULL, `etag` TEXT NOT NULL, `lastModified` TEXT NOT NULL, `lastCheckedAt` INTEGER NOT NULL, `effectsJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `podcast_episodes` (`episodeKey` TEXT NOT NULL, `feedId` TEXT NOT NULL, `guid` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `enclosureUrl` TEXT NOT NULL, `enclosureLength` INTEGER NOT NULL, `enclosureType` TEXT NOT NULL, `pubDateMs` INTEGER NOT NULL, `durationSec` REAL NOT NULL, `artworkUrl` TEXT NOT NULL, `chaptersUrl` TEXT NOT NULL, `link` TEXT NOT NULL, `isNew` INTEGER NOT NULL, `playedAtMs` INTEGER NOT NULL, `playPositionMs` INTEGER NOT NULL, `downloaded` INTEGER NOT NULL, `localId` TEXT NOT NULL, `firstSeenAt` INTEGER NOT NULL, PRIMARY KEY(`episodeKey`))"
+                )
+            }
+        }
+    }
 }

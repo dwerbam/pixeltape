@@ -24,6 +24,8 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -31,6 +33,7 @@ import com.dwerbam.pixeltape.MainActivity
 import com.dwerbam.pixeltape.data.ConfigStore
 import com.dwerbam.pixeltape.data.RemoteEntry
 import com.dwerbam.pixeltape.data.Source
+import com.dwerbam.pixeltape.podcast.PodcastEffects
 import com.dwerbam.pixeltape.net.WebDavClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,7 +52,13 @@ data class PlaybackState(
     val audioLevel: Float = 0f,
     val visualizerReal: Boolean = false,
     val accentArgb: Int = 0,
-    val hasCover: Boolean = false
+    val hasCover: Boolean = false,
+    val playbackError: String = "",
+    // Efectos por canal de podcast (P1); valores por defecto = sin tocar música.
+    val podcastSpeed: Float = 1f,
+    val podcastTrim: String = "off",
+    val podcastBoostDb: Float = 0f,
+    val podcastFeedTitle: String = ""
 )
 
 object PlayerState {
@@ -58,6 +67,7 @@ object PlayerState {
     fun publish(p: Player, title: String = _state.value.title, subtitle: String = _state.value.subtitle) {
         val prev = _state.value
         val trackChanged = title != prev.title || subtitle != prev.subtitle
+        val err = if (trackChanged) "" else prev.playbackError
         val next = PlaybackState(
             isPlaying = p.isPlaying,
             positionMs = if (p.duration > 0) p.currentPosition else 0L,
@@ -70,7 +80,12 @@ object PlayerState {
             visualizerReal = prev.visualizerReal,
             // Al cambiar de tema, la portada/acento anteriores ya no valen (PLAY los recarga).
             accentArgb = if (trackChanged) 0 else prev.accentArgb,
-            hasCover = if (trackChanged) false else prev.hasCover
+            hasCover = if (trackChanged) false else prev.hasCover,
+            podcastSpeed = prev.podcastSpeed,
+            podcastTrim = prev.podcastTrim,
+            podcastBoostDb = prev.podcastBoostDb,
+            podcastFeedTitle = prev.podcastFeedTitle,
+            playbackError = err
         )
         if (next != prev) _state.value = next
     }
@@ -87,6 +102,22 @@ object PlayerState {
     fun publishHasCover(has: Boolean) {
         if (_state.value.hasCover == has) return
         _state.value = _state.value.copy(hasCover = has)
+    }
+    fun publishPlaybackError(message: String) {
+        _state.value = _state.value.copy(playbackError = message)
+    }
+    fun clearPlaybackError() {
+        if (_state.value.playbackError.isBlank()) return
+        _state.value = _state.value.copy(playbackError = "")
+    }
+    /** Efectos del canal actual (P1): velocidad/silencios/boost visibles en PLAY. */
+    fun publishPodcastEffects(effects: PodcastEffects?, feedTitle: String?) {
+        _state.value = _state.value.copy(
+            podcastSpeed = effects?.speed ?: 1f,
+            podcastTrim = effects?.trimSilence ?: "off",
+            podcastBoostDb = effects?.volumeBoostDb ?: 0f,
+            podcastFeedTitle = feedTitle ?: ""
+        )
     }
     fun publishLevel(level: Float, real: Boolean = true) {
         val next = _state.value.copy(
@@ -111,6 +142,8 @@ class PlaybackService : MediaSessionService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var visualizer: android.media.audiofx.Visualizer? = null
     private var visualizerJob: Job? = null
+    private var podcastBoostProcessor: VolumeBoostAudioProcessor? = null
+    private var podcastSilenceProcessor: SilenceSkippingAudioProcessor? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
@@ -152,7 +185,24 @@ class PlaybackService : MediaSessionService() {
         }
         val dataSourceFactory = DefaultDataSource.Factory(this@PlaybackService, switchingFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(this@PlaybackService).setDataSourceFactory(dataSourceFactory)
+        // Cadena de audio: boost por canal (P1) va antes del procesador de silencios de Media3.
+        // AudioTrack puede usar params de plataforma según dispositivo; el processor sigue aplicando en la mayoría.
+        val boostProcessor = VolumeBoostAudioProcessor()
+        val silenceProcessor = SilenceSkippingAudioProcessor()
+        val audioSink = DefaultAudioSink.Builder(this@PlaybackService)
+            .setAudioProcessors(arrayOf<androidx.media3.common.audio.AudioProcessor>(boostProcessor, silenceProcessor))
+            .build()
+        podcastBoostProcessor = boostProcessor
+        podcastSilenceProcessor = silenceProcessor
+        val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(this@PlaybackService) {
+            override fun buildAudioSink(
+                context: Context,
+                pcmEncodingBoolean: Boolean,
+                floatOutputBoolean: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink = audioSink
+        }
         val p = ExoPlayer.Builder(this)
+            .setRenderersFactory(renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -166,6 +216,7 @@ class PlaybackService : MediaSessionService() {
         player = p
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) PlayerState.clearPlaybackError()
                 PlayerState.publish(p)
                 updateWakeLock(isPlaying)
                 updateNotification()
@@ -179,6 +230,7 @@ class PlaybackService : MediaSessionService() {
                 // La portada/acento viejos ya no valen; y título/subtítulo se releen del item
                 // ACTUAL (publish sin args reutilizaría los del tema anterior y pisaría a PLAY).
                 PlayerState.invalidateCover()
+                applyPodcastEffectsForItem(p.currentMediaItem)
                 val md = p.currentMediaItem?.mediaMetadata
                 val t = md?.title?.toString().takeUnless { it.isNullOrBlank() }
                 val s = md?.subtitle?.toString().takeUnless { it.isNullOrBlank() }
@@ -190,6 +242,15 @@ class PlaybackService : MediaSessionService() {
                 updateNotification()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) PlayerState.clearPlaybackError()
+                PlayerState.publish(p)
+                updateNotification()
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // Antes el error quedaba solo en logcat (404/HLS/etc.) y PLAY parecía mudo sin causa.
+                val msg = error.message ?: error.errorCodeName
+                val cause = generateSequence(error.cause) { it.cause }.firstOrNull { it.message != null }?.message
+                PlayerState.publishPlaybackError(listOfNotNull(msg, cause).distinct().joinToString(": ").take(160))
                 PlayerState.publish(p)
                 updateNotification()
             }
@@ -232,6 +293,32 @@ class PlaybackService : MediaSessionService() {
         player = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    /** Aplica velocidad/silencios/boost del canal si el item es un episodio de podcast. */
+    private fun applyPodcastEffectsForItem(item: MediaItem?) {
+        val p = player ?: return
+        val mediaId = item?.mediaId.orEmpty()
+        if (!mediaId.startsWith("podcast:")) {
+            // Música normal: restablecer.
+            runCatching { p.playbackParameters = androidx.media3.common.PlaybackParameters(1f) }
+            runCatching { p.setSkipSilenceEnabled(false) }
+            podcastBoostProcessor?.gainDb = 0f
+            PlayerState.publishPodcastEffects(null, null)
+            return
+        }
+        scope.launch {
+            val feedId = mediaId.removePrefix("podcast:")
+            // mediaId: podcast:<feedId>|<guid>
+            val parts = feedId.split("|", limit = 2)
+            val realFeedId = parts.getOrNull(0).orEmpty()
+            val feed = runCatching { config.dao.getPodcastFeed(realFeedId) }.getOrNull()
+            val effects = if (feed != null) PodcastEffects.fromJson(feed.effectsJson) else PodcastEffects()
+            runCatching { p.setPlaybackSpeed(effects.speed.coerceIn(0.5f, 3f)) }
+            runCatching { p.setSkipSilenceEnabled(effects.trimSilence != "off") }
+            podcastBoostProcessor?.gainDb = effects.volumeBoostDb
+            PlayerState.publishPodcastEffects(effects, feed?.title)
+        }
     }
 
     private fun startTicker() {
@@ -448,6 +535,29 @@ class PlaybackService : MediaSessionService() {
                         .setTitle(entry.name)
                         .setSubtitle(entry.remotePath)
                         .setArtist(entry.sourceName.ifBlank { src.label() })
+                        .build()
+                )
+                .build()
+        }
+
+        /** Item directo de episodio de podcast (URL pública o fichero local). */
+        fun mediaItemForPodcast(
+            feedId: String,
+            guid: String,
+            title: String,
+            subtitle: String,
+            artist: String,
+            localUri: String?
+        ): MediaItem {
+            val uri = localUri ?: ""
+            return MediaItem.Builder()
+                .setUri(uri.ifBlank { "about:blank" })
+                .setMediaId("podcast:$feedId|$guid")
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(title)
+                        .setSubtitle(subtitle)
+                        .setArtist(artist)
                         .build()
                 )
                 .build()
