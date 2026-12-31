@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -456,6 +457,70 @@ fun CoverImage(bitmap: ImageBitmap?, contentDescription: String?, modifier: Modi
         contentScale = ContentScale.Crop,
         modifier = modifier
     )
+}
+
+/** Color de acento legible: dominante saturado de la imagen o null. Se calcula fuera del hilo principal. */
+fun dominantAccentColor(bitmap: ImageBitmap): Color? {
+    return runCatching {
+        val androidBitmap = bitmap.asAndroidBitmap()
+        val w = androidBitmap.width.coerceAtLeast(1)
+        val h = androidBitmap.height.coerceAtLeast(1)
+        val step = maxOf(1, maxOf(w, h) / 48)
+        val buckets = mutableMapOf<Int, Int>()
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = androidBitmap.getPixel(x, y)
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                val mx = maxOf(r, maxOf(g, b))
+                val mn = minOf(r, minOf(g, b))
+                val sat = if (mx == 0) 0f else (mx - mn).toFloat() / mx.toFloat()
+                // Ignora casi-negro/casi-blanco y poco saturados: manda el color “de álbum”.
+                if (mx in 36..242 && sat > 0.22f) {
+                    val key = ((r shr 5) shl 10) or ((g shr 5) shl 5) or (b shr 5)
+                    buckets[key] = (buckets[key] ?: 0) + 1
+                }
+                x += step
+            }
+            y += step
+        }
+        val bestKey = buckets.maxByOrNull { it.value }?.key ?: return null
+        val sums = intArrayOf(0, 0, 0)
+        val counts = intArrayOf(0, 0, 0)
+        y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = androidBitmap.getPixel(x, y)
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                val key = ((r shr 5) shl 10) or ((g shr 5) shl 5) or (b shr 5)
+                if (key == bestKey) {
+                    sums[0] += r; sums[1] += g; sums[2] += b
+                    counts[0]++
+                }
+                x += step
+            }
+            y += step
+        }
+        if (counts[0] == 0) return null
+        val avgR = sums[0] / counts[0]
+        val avgG = sums[1] / counts[0]
+        val avgB = sums[2] / counts[0]
+        // Sube luminancia mínima para que el borde se lea sobre PixelPanel oscuro.
+        val mx = maxOf(avgR, maxOf(avgG, avgB)).coerceAtLeast(1)
+        val targetMax = 196
+        val scale = if (mx < targetMax) targetMax.toFloat() / mx.toFloat() else 1f
+        Color(
+            red = (avgR * scale).toInt().coerceIn(0, 255),
+            green = (avgG * scale).toInt().coerceIn(0, 255),
+            blue = (avgB * scale).toInt().coerceIn(0, 255)
+        )
+    }.getOrNull()
 }
 
 /** Botón pixel con pulsación (escala) al tocar. */

@@ -47,7 +47,8 @@ data class PlaybackState(
     val title: String = "— NO CASSETTE —",
     val subtitle: String = "",
     val audioLevel: Float = 0f,
-    val visualizerReal: Boolean = false
+    val visualizerReal: Boolean = false,
+    val accentArgb: Int = 0
 )
 
 object PlayerState {
@@ -63,9 +64,14 @@ object PlayerState {
             title = title,
             subtitle = subtitle,
             audioLevel = _state.value.audioLevel,
-            visualizerReal = _state.value.visualizerReal
+            visualizerReal = _state.value.visualizerReal,
+            accentArgb = _state.value.accentArgb
         )
         if (next != _state.value) _state.value = next
+    }
+    fun publishAccent(argb: Int) {
+        if (argb == 0 || _state.value.accentArgb == argb) return
+        _state.value = _state.value.copy(accentArgb = argb)
     }
     fun publishLevel(level: Float, real: Boolean = true) {
         val next = _state.value.copy(

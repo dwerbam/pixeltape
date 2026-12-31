@@ -1350,6 +1350,7 @@ fun PixelTapeApp(vm: AppViewModel) {
         bottomBar = {
             Column(Modifier.fillMaxWidth().background(Color(0xFF12041F))) {
                 val psMini by PlayerState.state.collectAsState()
+                val miniAccent = if (psMini.accentArgb != 0) Color(psMini.accentArgb) else PixelCyan
                 val showMini = vm.tab != Tab.PLAY && vm.upNextEntries.isNotEmpty() &&
                     psMini.subtitle.isNotBlank() && !psMini.subtitle.contains(vm.strings.s_noCassette)
                 AnimatedVisibility(
@@ -1358,7 +1359,7 @@ fun PixelTapeApp(vm: AppViewModel) {
                     exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 }
                 ) {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        PixelFrame(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), border = PixelCyan) {
+                        PixelFrame(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), border = miniAccent) {
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1407,7 +1408,7 @@ fun PixelTapeApp(vm: AppViewModel) {
                                     if (psMini.durationMs > 0) (psMini.positionMs.toFloat() / psMini.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                                 },
                                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(6.dp),
-                                color = PixelCyan, trackColor = Color(0xFF0A0518)
+                                color = miniAccent, trackColor = Color(0xFF0A0518)
                             )
                         }
                     }
@@ -1607,12 +1608,25 @@ fun PlayScreen(vm: AppViewModel) {
         playCoverEntry = entry
         runCatching {
             val bytes = vm.fetchCoverBytesForPlay(entry)
-            if (playCoverKey == key) playCover = decodeBitmap(bytes, 512)
+            if (playCoverKey == key) {
+                val bmp = decodeBitmap(bytes, 512)
+                playCover = bmp
+                if (bmp != null) {
+                    val accent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        dominantAccentColor(bmp)
+                    }
+                    if (accent != null) {
+                        PlayerState.publishAccent(android.graphics.Color.argb(255, (accent.red * 255).toInt(), (accent.green * 255).toInt(), (accent.blue * 255).toInt()))
+                    }
+                }
+            }
         }
     }
     LaunchedEffect(ps.positionMs, ps.durationMs) {
         if (!dragging && ps.durationMs > 0) sliderPos = ps.positionMs.toFloat() / ps.durationMs.toFloat()
     }
+    val albumIdentity = remember(albumKeyOf(ps.subtitle, ps.title)) { cassetteIdentityFor(albumKeyOf(ps.subtitle, ps.title)) }
+    val accentColor = if (ps.accentArgb != 0) Color(ps.accentArgb) else albumIdentity.accent
     LazyColumn(
         Modifier.fillMaxSize(),
         state = vm.playListState,
@@ -1621,14 +1635,14 @@ fun PlayScreen(vm: AppViewModel) {
     ) {
         item(key = "play:deck") {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            PixelFrame(Modifier.fillMaxWidth()) {
+            PixelFrame(Modifier.fillMaxWidth(), border = accentColor) {
                 if (playCover != null) {
                     if (showBigCover) {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             CoverImage(
                                 bitmap = playCover,
                                 contentDescription = vm.strings.s_viewCover,
-                                modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(0.92f).aspectRatio(1f).border(2.dp, PixelCyan)
+                                modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(0.92f).aspectRatio(1f).border(2.dp, accentColor)
                                     .clickable { playCoverEntry?.let { vm.openCover(it) } }
                             )
                         }
@@ -1637,7 +1651,7 @@ fun PlayScreen(vm: AppViewModel) {
                             CoverImage(
                                 bitmap = playCover,
                                 contentDescription = vm.strings.s_viewCover,
-                                modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth(0.55f).aspectRatio(1f).border(2.dp, PixelCyan)
+                                modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth(0.55f).aspectRatio(1f).border(2.dp, accentColor)
                                     .clickable { playCoverEntry?.let { vm.openCover(it) } }
                             )
                         }
@@ -1662,7 +1676,7 @@ fun PlayScreen(vm: AppViewModel) {
                 if (playCover != null) {
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
                         Box(
-                            Modifier.background(if (showBigCover) PixelYellow else PixelCyan)
+                            Modifier.background(if (showBigCover) PixelYellow else accentColor)
                                 .border(2.dp, Color.Black)
                                 .clickable { deckMode = if (showBigCover) "cassette" else "cover" }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)

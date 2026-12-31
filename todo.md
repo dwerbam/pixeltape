@@ -45,7 +45,7 @@ V2. **Modo “deck” en PLAY: cassette o portada a pantalla casi completa** —
    - Ganancia: ver la carátula en grande sin abrir el visor.
      Alternativa más simple: portada a mayor tamaño que el actual.
 
-V3. **Theming / color del álbum en toda la pantalla** — `propuesta`
+V3. **Theming / color del álbum en toda la pantalla** — `hecha` (validada en teléfono)
    - Extraer 1–2 colores de la portada (o de la identidad por álbum ya
      existente) y aplicarlos a bordes/acento de PLAY y del mini-reproductor.
    - Ganancia: cada álbum “suena” a un color. Riesgo: contraste y
