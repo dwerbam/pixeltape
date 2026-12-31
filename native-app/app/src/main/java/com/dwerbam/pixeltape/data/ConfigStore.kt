@@ -13,6 +13,7 @@ import java.util.UUID
 class ConfigStore private constructor(context: Context) {
     private val appCtx = context.applicationContext
     val db: PixelDatabase = Room.databaseBuilder(appCtx, PixelDatabase::class.java, "pixel-tape.db")
+        .addMigrations(PixelDatabase.MIGRATION_1_2)
         .fallbackToDestructiveMigration()
         .build()
     val dao = db.dao()

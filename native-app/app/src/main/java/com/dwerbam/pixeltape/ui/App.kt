@@ -42,6 +42,10 @@ import com.dwerbam.pixeltape.download.DownloadManager
 import com.dwerbam.pixeltape.net.WebDavClient
 import com.dwerbam.pixeltape.player.PlaybackService
 import com.dwerbam.pixeltape.player.PlayerState
+import com.dwerbam.pixeltape.podcast.PodcastDirectory
+import com.dwerbam.pixeltape.podcast.PodcastEffects
+import com.dwerbam.pixeltape.podcast.PodcastHttpClient
+import com.dwerbam.pixeltape.podcast.PodcastSearchResult
 import kotlinx.coroutines.*
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -49,7 +53,7 @@ import kotlin.coroutines.resumeWithException
 import java.io.File
 import java.util.UUID
 
-enum class Tab { PLAY, EXPLORE, LOCAL, SETTINGS }
+enum class Tab { PLAY, EXPLORE, LOCAL, PODCASTS, SETTINGS }
 
 class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     val config = ConfigStore.get(context)
@@ -106,6 +110,26 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     val settingsScrollState = androidx.compose.foundation.ScrollState(0)
     val exploreListState = androidx.compose.foundation.lazy.LazyListState()
     val exploreHeaderScrollState = androidx.compose.foundation.ScrollState(0)
+    val podcastsListState = androidx.compose.foundation.lazy.LazyListState()
+
+    // Podcasts (F1/F5/P1/P5/P6)
+    var podcastFeeds by mutableStateOf<List<PodcastFeedEntity>>(emptyList())
+    var podcastEpisodesByFeed by mutableStateOf<Map<String, List<PodcastEpisodeEntity>>>(emptyMap())
+    var podcastSelectedFeedId by mutableStateOf("")
+    var podcastSearchOpen by mutableStateOf(false)
+    var podcastSearchQuery by mutableStateOf("")
+    var podcastSearchResults by mutableStateOf<List<PodcastSearchResult>>(emptyList())
+    var podcastSearchLoading by mutableStateOf(false)
+    var podcastRefreshing by mutableStateOf(false)
+    var podcastFeedUrlInput by mutableStateOf("")
+    var podcastShowAddFeed by mutableStateOf(false)
+    var podcastEffectsFeed by mutableStateOf<PodcastFeedEntity?>(null)
+    var podcastChapters by mutableStateOf<List<PodcastChapter>>(emptyList())
+    var podcastChaptersKey by mutableStateOf("")
+    var podcastEpisodesFilter by mutableStateOf("ALL") // ALL | NEW | UNPLAYED | DOWNLOADED
+    private val podcastHttp = PodcastHttpClient()
+    @Volatile private var lastPodcastProgressKey: String = ""
+    @Volatile private var lastPodcastProgressAt: Long = 0L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -120,6 +144,16 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             config.load()
             lang = AppLang.fromCode(config.languageCode)
             config.dao.observeTracks().collect { tracks = it }
+        }
+        scope.launch {
+            config.dao.observePodcastFeeds().collect { feeds ->
+                podcastFeeds = feeds
+                if (podcastSelectedFeedId.isBlank() && feeds.isNotEmpty()) podcastSelectedFeedId = feeds.first().id
+                // Carga episodios de todos los feeds (listas pequeñas por feed).
+                val map = mutableMapOf<String, List<PodcastEpisodeEntity>>()
+                for (f in feeds) map[f.id] = config.dao.getPodcastEpisodesOf(f.id)
+                podcastEpisodesByFeed = map
+            }
         }
         runCatching {
             val ep = config.listPrefs("exploreListPrefs").split("|")
@@ -152,6 +186,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             while (true) {
                 delay(5000)
                 if (upNextEntries.isNotEmpty()) saveSession()
+                savePodcastProgress()
             }
         }
         scope.launch {
@@ -167,6 +202,379 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     }
 
     fun scheduleSessionSavePublic() = scheduleSessionSave()
+
+    // ---- Podcasts: suscripción / refresh / reproducción / efectos / capítulos ----
+
+    fun podcastFeedIdForUrl(url: String): String? {
+        val clean = url.trim()
+        if (clean.isBlank()) return null
+        // Reutiliza feed si ya existe esa URL.
+        return podcastFeeds.firstOrNull { it.feedUrl.equals(clean, true) }?.id
+    }
+
+    suspend fun reloadPodcastEpisodes() {
+        val map = mutableMapOf<String, List<PodcastEpisodeEntity>>()
+        for (f in podcastFeeds) map[f.id] = config.dao.getPodcastEpisodesOf(f.id)
+        podcastEpisodesByFeed = map
+    }
+
+    suspend fun subscribePodcastByUrl(feedUrlRaw: String): String? {
+        val feedUrl = feedUrlRaw.trim()
+        if (!feedUrl.startsWith("http://") && !feedUrl.startsWith("https://")) {
+            setStatus(strings.s_podcastFeedError); return null
+        }
+        podcastFeedUrlInput = ""
+        podcastShowAddFeed = false
+        val existingId = podcastFeedIdForUrl(feedUrl)
+        val feedId = existingId ?: ("podcast:" + UUID.randomUUID().toString().take(8))
+        return try {
+            val existing = if (existingId != null) config.dao.getPodcastFeed(feedId) else null
+            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                podcastHttp.fetchFeed(feedUrl, existing?.etag.orEmpty(), existing?.lastModified.orEmpty())
+            } ?: run {
+                // 304: sin cambios
+                setStatus(strings.s_podcastSubscribed)
+                podcastSelectedFeedId = feedId
+                return feedId
+            }
+            val now = System.currentTimeMillis()
+            val feed = (existing ?: PodcastFeedEntity(id = feedId, createdAt = now)).copy(
+                title = result.meta.title.ifBlank { existing?.title.orEmpty() }.ifBlank { feedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Podcast" } },
+                author = result.meta.author.ifBlank { existing?.author.orEmpty() },
+                description = result.meta.description.ifBlank { existing?.description.orEmpty() },
+                feedUrl = feedUrl,
+                artworkUrl = result.meta.artworkUrl.ifBlank { existing?.artworkUrl.orEmpty() },
+                language = result.meta.language.ifBlank { existing?.language.orEmpty() },
+                etag = result.etag,
+                lastModified = result.lastModified,
+                lastCheckedAt = now
+            )
+            config.dao.upsertPodcastFeed(feed)
+            // Episodios: inserta nuevos, actualiza existentes y marca como nuevos los nunca vistos.
+            val existingEps = config.dao.getPodcastEpisodesOf(feedId).associateBy { it.guid }
+            for (draft in result.episodes) {
+                val guid = draft.guid.ifBlank { draft.enclosureUrl }
+                if (guid.isBlank()) continue
+                val key = feedId + "|" + guid
+                val prev = existingEps[guid]
+                val ep = PodcastEpisodeEntity(
+                    episodeKey = key,
+                    feedId = feedId,
+                    guid = guid,
+                    title = draft.title.ifBlank { prev?.title.orEmpty() },
+                    description = draft.description.ifBlank { prev?.description.orEmpty() },
+                    enclosureUrl = draft.enclosureUrl,
+                    enclosureLength = draft.enclosureLength.takeIf { it > 0 } ?: prev?.enclosureLength ?: 0L,
+                    enclosureType = draft.enclosureType,
+                    pubDateMs = draft.pubDateMs.takeIf { it > 0 } ?: prev?.pubDateMs ?: 0L,
+                    durationSec = draft.durationSec.takeIf { it > 0 } ?: prev?.durationSec ?: 0.0,
+                    artworkUrl = draft.artworkUrl.ifBlank { prev?.artworkUrl.orEmpty() }.ifBlank { feed.artworkUrl },
+                    chaptersUrl = draft.chaptersUrl.ifBlank { prev?.chaptersUrl.orEmpty() },
+                    link = draft.link.ifBlank { prev?.link.orEmpty() },
+                    isNew = prev?.isNew ?: true,
+                    playedAtMs = prev?.playedAtMs ?: 0L,
+                    playPositionMs = prev?.playPositionMs ?: 0L,
+                    downloaded = prev?.downloaded ?: false,
+                    localId = prev?.localId.orEmpty(),
+                    firstSeenAt = prev?.firstSeenAt ?: now
+                )
+                config.dao.upsertPodcastEpisode(ep)
+            }
+            podcastSelectedFeedId = feedId
+            setStatus(strings.s_podcastAddedFeed)
+            reloadPodcastEpisodes()
+            // Auto-descarga de novedades si el canal lo pide (solo Wi-Fi si aplica y no hay límite excedido).
+            maybeAutoDownloadNewEpisodes(feedId)
+            feedId
+        } catch (e: Exception) {
+            android.util.Log.w("PixelTapePodcast", "subscribe falló $feedUrl", e)
+            setStatus(strings.s_podcastFeedError + " " + (e.message ?: ""))
+            null
+        }
+    }
+
+    suspend fun refreshPodcastFeed(feedId: String) {
+        val feed = config.dao.getPodcastFeed(feedId) ?: return
+        try {
+            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                podcastHttp.fetchFeed(feed.feedUrl, feed.etag, feed.lastModified)
+            } ?: return // 304
+            val now = System.currentTimeMillis()
+            config.dao.upsertPodcastFeed(feed.copy(
+                title = result.meta.title.ifBlank { feed.title },
+                author = result.meta.author.ifBlank { feed.author },
+                description = result.meta.description.ifBlank { feed.description },
+                artworkUrl = result.meta.artworkUrl.ifBlank { feed.artworkUrl },
+                language = result.meta.language.ifBlank { feed.language },
+                etag = result.etag,
+                lastModified = result.lastModified,
+                lastCheckedAt = now
+            ))
+            val existingEps = config.dao.getPodcastEpisodesOf(feedId).associateBy { it.guid }
+            for (draft in result.episodes) {
+                val guid = draft.guid.ifBlank { draft.enclosureUrl }
+                if (guid.isBlank()) continue
+                val prev = existingEps[guid]
+                val ep = PodcastEpisodeEntity(
+                    episodeKey = feedId + "|" + guid,
+                    feedId = feedId,
+                    guid = guid,
+                    title = draft.title.ifBlank { prev?.title.orEmpty() },
+                    description = draft.description.ifBlank { prev?.description.orEmpty() },
+                    enclosureUrl = draft.enclosureUrl,
+                    enclosureLength = draft.enclosureLength.takeIf { it > 0 } ?: prev?.enclosureLength ?: 0L,
+                    enclosureType = draft.enclosureType,
+                    pubDateMs = draft.pubDateMs.takeIf { it > 0 } ?: prev?.pubDateMs ?: 0L,
+                    durationSec = draft.durationSec.takeIf { it > 0 } ?: prev?.durationSec ?: 0.0,
+                    artworkUrl = draft.artworkUrl.ifBlank { prev?.artworkUrl.orEmpty() },
+                    chaptersUrl = draft.chaptersUrl.ifBlank { prev?.chaptersUrl.orEmpty() },
+                    link = draft.link.ifBlank { prev?.link.orEmpty() },
+                    isNew = prev?.isNew ?: true,
+                    playedAtMs = prev?.playedAtMs ?: 0L,
+                    playPositionMs = prev?.playPositionMs ?: 0L,
+                    downloaded = prev?.downloaded ?: false,
+                    localId = prev?.localId.orEmpty(),
+                    firstSeenAt = prev?.firstSeenAt ?: now
+                )
+                config.dao.upsertPodcastEpisode(ep)
+            }
+            reloadPodcastEpisodes()
+            maybeAutoDownloadNewEpisodes(feedId)
+        } catch (e: Exception) {
+            android.util.Log.w("PixelTapePodcast", "refresh falló $feedId", e)
+            setStatus(strings.s_podcastFeedError + " " + (e.message ?: ""))
+        }
+    }
+
+    fun refreshAllPodcastFeeds() {
+        if (podcastRefreshing) return
+        podcastRefreshing = true
+        scopeLaunch {
+            try {
+                for (f in podcastFeeds) refreshPodcastFeed(f.id)
+            } finally { podcastRefreshing = false }
+        }
+    }
+
+    fun refreshPodcastsOnOpen() {
+        // Al abrir la pestaña: refresco en segundo plano (ETag/Last-Modified si el feed los da).
+        scopeLaunch {
+            podcastFeeds.forEach { refreshPodcastFeed(it.id) }
+        }
+    }
+
+    suspend fun maybeAutoDownloadNewEpisodes(feedId: String) {
+        runCatching {
+            val feed = config.dao.getPodcastFeed(feedId) ?: return
+            val effects = PodcastEffects.fromJson(feed.effectsJson)
+            if (!effects.autoDownload) return
+            if (effects.wifiOnly && !isWifiConnected()) return
+            val episodes = config.dao.getPodcastEpisodesOf(feedId).filter { it.isNew && !it.downloaded }
+                .sortedByDescending { it.pubDateMs }
+            // Respeta límite GB y máximo por canal al encolar.
+            val downloadedNow = config.dao.getTracksOnce().filter { it.sourceId == "podcast:$feedId" }
+            var totalBytes = downloadedNow.sumOf { it.size }
+            val limitBytes = if (effects.downloadLimitGb > 0) (effects.downloadLimitGb * 1024 * 1024 * 1024).toLong() else Long.MAX_VALUE
+            var count = downloadedNow.size
+            for (ep in episodes) {
+                val sz = ep.enclosureLength.takeIf { it > 0 } ?: 0L
+                if (effects.keepMaxEpisodes > 0 && count >= effects.keepMaxEpisodes) break
+                if (totalBytes + sz > limitBytes && sz > 0) continue
+                downloads.enqueuePodcastEpisode(ep)
+                count++; totalBytes += sz
+            }
+        }
+    }
+
+    private fun isWifiConnected(): Boolean {
+        return try {
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        } catch (_: Exception) { false }
+    }
+
+    fun podcastEntryForEpisode(ep: PodcastEpisodeEntity): RemoteEntry? {
+        val feed = podcastFeeds.firstOrNull { it.id == ep.feedId }
+        return downloads.podcastEntryFor(ep, feed)
+    }
+
+    fun podcastLocalTrack(ep: PodcastEpisodeEntity): LocalTrackEntity? {
+        if (ep.localId.isNotBlank()) tracks.firstOrNull { it.id == ep.localId }?.let { return it }
+        val entry = podcastEntryForEpisode(ep) ?: return null
+        return tracks.firstOrNull { it.id == localIdForEntry(entry) }
+    }
+
+    fun playPodcastEpisode(ep: PodcastEpisodeEntity) {
+        if (ep.enclosureUrl.isBlank()) { setStatus(strings.s_podcastNoAudio); return }
+        val local = podcastLocalTrack(ep)
+        val entry = podcastEntryForEpisode(ep)
+        if (local != null && entry != null) {
+            // Reproduce desde local (fichero/SAF) sin red.
+            playLocalList(listOf(local), 0)
+            tab = Tab.PLAY
+            return
+        }
+        // Streaming directo por URL (sin pasar por WebDAV/SFTP).
+        val feed = podcastFeeds.firstOrNull { it.id == ep.feedId }
+        val title = ep.title.ifBlank { playbackFallbackName(ep) }
+        val subtitle = feed?.title ?: ep.feedId
+        recordRecentEntryPodcast(ep, title, subtitle)
+        val item = PlaybackService.mediaItemForPodcast(
+            feedId = ep.feedId,
+            guid = ep.guid,
+            title = title,
+            subtitle = subtitle,
+            artist = feed?.author.orEmpty(),
+            localUri = ep.enclosureUrl
+        )
+        val c = controller
+        if (c == null) {
+            pendingPlay = PendingPlay.Items(listOf(item), 0)
+            upNextEntries = listOfNotNull(entry)
+            queueEntries = upNextEntries; localQueueEntries = upNextEntries
+            playbackSource = "queue"
+            PlayerState._state.value = PlayerState._state.value.copy(title = title, subtitle = subtitle)
+            setStatus(strings.s_connectingPlayer)
+            scopeLaunch { connectController() }
+            tab = Tab.PLAY
+            return
+        }
+        c.setMediaItems(listOf(item), 0, ep.playPositionMs.coerceAtLeast(0L))
+        c.prepare(); c.play()
+        if (entry != null) {
+            upNextEntries = listOf(entry)
+            queueEntries = upNextEntries; localQueueEntries = upNextEntries
+        }
+        queueIndex = 0; localIndex = 0
+        playbackSource = "queue"
+        PlayerState._state.value = PlayerState._state.value.copy(title = title, subtitle = subtitle)
+        tab = Tab.PLAY
+        scopeLaunch {
+            config.dao.upsertPodcastEpisode(ep.copy(isNew = false))
+            loadPodcastChaptersFor(ep)
+        }
+    }
+
+    private fun playbackFallbackName(ep: PodcastEpisodeEntity): String =
+        ep.enclosureUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Podcast" }
+
+    private fun recordRecentEntryPodcast(ep: PodcastEpisodeEntity, title: String, subtitle: String) {
+        val entry = podcastEntryForEpisode(ep) ?: RemoteEntry(
+            name = title, remotePath = ep.enclosureUrl, fullPath = ep.enclosureUrl,
+            isDir = false, size = ep.enclosureLength.takeIf { it > 0 }, ext = extOf(ep.enclosureUrl),
+            sourceId = "podcast:" + ep.feedId, sourceName = subtitle
+        )
+        recordRecent(entry)
+    }
+
+    fun savePodcastProgress() {
+        val c = controller ?: return
+        val idx = c.currentMediaItemIndex
+        val cur = upNextEntries.getOrNull(idx) ?: return
+        if (!cur.sourceId.startsWith("podcast:")) return
+        val feedId = cur.sourceId.removePrefix("podcast:")
+        val key = "$feedId|${cur.remotePath}"
+        val now = System.currentTimeMillis()
+        // Guarda como mucho cada ~4 s aunque savePodcastProgress se llame cada 5 s.
+        if (key == lastPodcastProgressKey && now - lastPodcastProgressAt < 4000) return
+        lastPodcastProgressKey = key; lastPodcastProgressAt = now
+        val pos = c.currentPosition
+        val dur = c.duration
+        scopeLaunch {
+            val eps = config.dao.getPodcastEpisodesOf(feedId)
+            val ep = eps.firstOrNull { it.enclosureUrl == cur.fullPath || it.localId == localIdForEntry(cur) }
+                ?: eps.firstOrNull { downloads.podcastEntryFor(it, podcastFeeds.firstOrNull { f -> f.id == feedId })?.remotePath == cur.remotePath }
+                ?: return@scopeLaunch
+            val finished = dur > 0 && pos > 0 && (dur - pos) < 5000L
+            config.dao.upsertPodcastEpisode(ep.copy(
+                isNew = false,
+                playPositionMs = if (finished) 0L else pos,
+                playedAtMs = if (finished) System.currentTimeMillis() else ep.playedAtMs
+            ))
+            if (finished) downloads.applyAutoDeletePlayed(ep.episodeKey)
+        }
+    }
+
+    fun markPodcastPlayed(ep: PodcastEpisodeEntity) {
+        scopeLaunch {
+            config.dao.upsertPodcastEpisode(ep.copy(isNew = false, playedAtMs = System.currentTimeMillis(), playPositionMs = 0L))
+            downloads.applyAutoDeletePlayed(ep.episodeKey)
+        }
+    }
+
+    fun savePodcastEffects(feedId: String, effects: PodcastEffects) {
+        scopeLaunch {
+            val feed = config.dao.getPodcastFeed(feedId) ?: return@scopeLaunch
+            config.dao.upsertPodcastFeed(feed.copy(effectsJson = effects.toJson()))
+            podcastEffectsFeed = config.dao.getPodcastFeed(feedId)
+            // Si el canal actual está sonando, el servicio reaplica en la próxima transición;
+            // aquí forzamos velocidad inmediata del controller si es de este feed
+            // (el recorte de silencios/boost viven en el servicio).
+            val cur = upNextEntries.getOrNull(queueIndex.coerceAtLeast(0))
+            if (cur?.sourceId == "podcast:$feedId") {
+                controller?.setPlaybackSpeed(effects.speed.coerceIn(0.5f, 3f))
+            }
+        }
+    }
+
+    fun loadPodcastChaptersFor(ep: PodcastEpisodeEntity) {
+        val url = ep.chaptersUrl.trim()
+        val key = ep.episodeKey
+        if (url.isBlank()) { podcastChapters = emptyList(); podcastChaptersKey = key; return }
+        scopeLaunch {
+            runCatching {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { podcastHttp.fetchChaptersJson(url) }
+            }.onSuccess { ch ->
+                if (podcastChaptersKey == key || podcastChaptersKey.isBlank()) {
+                    podcastChapters = ch; podcastChaptersKey = key
+                }
+            }.onFailure {
+                podcastChapters = emptyList(); podcastChaptersKey = key
+            }
+        }
+    }
+
+    fun searchPodcastsDirectory() {
+        val q = podcastSearchQuery.trim()
+        if (q.isBlank()) { podcastSearchResults = emptyList(); return }
+        podcastSearchLoading = true
+        scopeLaunch {
+            try {
+                val country = if (lang == AppLang.ES) "ES" else "US"
+                val res = kotlinx.coroutines.withContext(Dispatchers.IO) { PodcastDirectory.search(q, country) }
+                podcastSearchResults = res
+                if (res.isEmpty()) setStatus(strings.s_noResults)
+            } catch (e: Exception) {
+                setStatus("⚠ " + (e.message ?: strings.s_podcastFeedError))
+            } finally { podcastSearchLoading = false }
+        }
+    }
+
+    fun deletePodcastFeed(feedId: String) {
+        scopeLaunch {
+            // Conserva los ficheros descargados en LOCAL (solo borra suscripción y episodios).
+            config.dao.deletePodcastEpisodesOf(feedId)
+            config.dao.deletePodcastFeed(feedId)
+            if (podcastSelectedFeedId == feedId) podcastSelectedFeedId = podcastFeeds.firstOrNull { it.id != feedId }?.id.orEmpty()
+            if (podcastEffectsFeed?.id == feedId) podcastEffectsFeed = null
+            setStatus(strings.s_deleted)
+        }
+    }
+
+    fun isPodcastSubscribed(feedUrl: String): Boolean = podcastFeeds.any { it.feedUrl.equals(feedUrl.trim(), true) }
+
+    fun podcastEpisodesFor(feedId: String): List<PodcastEpisodeEntity> {
+        val all = podcastEpisodesByFeed[feedId].orEmpty()
+        return when (podcastEpisodesFilter) {
+            "NEW" -> all.filter { it.isNew }
+            "UNPLAYED" -> all.filter { it.playedAtMs == 0L }
+            "DOWNLOADED" -> all.filter { it.downloaded }
+            else -> all
+        }
+    }
+
 
     fun saveExploreListPrefs() {
         runCatching { config.setListPrefs("exploreListPrefs", "${exploreSort.name}|${if (exploreSortDesc) 1 else 0}|$exploreType") }
@@ -1435,6 +1843,12 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         if (d > 0) c.seekTo((frac * d).toLong())
         saveSession()
     }
+    fun seekToChapter(startSec: Double) {
+        val c = controller ?: return
+        c.seekTo((startSec * 1000).toLong().coerceAtLeast(0L))
+        saveSession()
+        syncPlayState()
+    }
     /** Salto relativo ± segundos, limitado a [0, duración]. */
     fun seekBySeconds(deltaSec: Long) {
         val c = controller ?: return
@@ -1680,6 +2094,18 @@ fun PixelTapeApp(vm: AppViewModel) {
                     colors = NavigationBarItemDefaults.colors(indicatorColor = Color.Transparent)
                 )
                 NavigationBarItem(
+                    selected = vm.tab == Tab.PODCASTS,
+                    onClick = { vm.tab = Tab.PODCASTS; vm.refreshPodcastsOnOpen() },
+                    icon = {
+                        BadgedBox(badge = {
+                            val newCount = vm.podcastEpisodesByFeed.values.sumOf { eps -> eps.count { it.isNew } }
+                            if (newCount > 0) Badge(containerColor = PixelMagenta) { Text("$newCount", color = Color.White) }
+                        }) { Icon(Icons.Filled.Podcasts, contentDescription = vm.strings.s_tabPodcasts) }
+                    },
+                    label = { Text(vm.strings.s_tabPodcasts, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = Color.Transparent)
+                )
+                NavigationBarItem(
                     selected = vm.tab == Tab.SETTINGS,
                     onClick = { vm.tab = Tab.SETTINGS },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = vm.strings.s_tabSettings) },
@@ -1701,6 +2127,7 @@ fun PixelTapeApp(vm: AppViewModel) {
                         Tab.PLAY -> vm.strings.s_appName to PixelYellow
                         Tab.EXPLORE -> vm.strings.s_tabExplore to PixelCyan
                         Tab.LOCAL -> vm.strings.s_tabLocal to PixelCyan
+                        Tab.PODCASTS -> vm.strings.s_tabPodcasts to PixelCyan
                         Tab.SETTINGS -> vm.strings.s_tabSettings to PixelYellow
                     }
                     Text(tabTitle, color = tabColor, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1)
@@ -1782,6 +2209,21 @@ fun PixelTapeApp(vm: AppViewModel) {
                                 )
                             }
                         }
+                        Tab.PODCASTS -> {
+                            if (vm.podcastRefreshing) CircularProgressIndicator(Modifier.size(16.dp), color = PixelYellow, strokeWidth = 2.dp)
+                            IconButton(
+                                onClick = { vm.podcastSearchOpen = !vm.podcastSearchOpen },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Filled.Search, contentDescription = vm.strings.s_podcastSearch, tint = if (vm.podcastSearchOpen) PixelYellow else PixelCyan) }
+                            IconButton(
+                                onClick = { vm.refreshAllPodcastFeeds() },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Filled.Refresh, contentDescription = vm.strings.s_podcastRefresh, tint = PixelCyan) }
+                            IconButton(
+                                onClick = { vm.podcastShowAddFeed = true },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Filled.Add, contentDescription = vm.strings.s_podcastAddFeed, tint = PixelYellow) }
+                        }
                         Tab.SETTINGS -> {
                             LedDot(on = true, size = 10.dp)
                             Spacer(Modifier.width(6.dp))
@@ -1838,6 +2280,7 @@ fun PixelTapeApp(vm: AppViewModel) {
                     Tab.PLAY -> PlayScreen(vm)
                     Tab.EXPLORE -> ExploreScreen(vm)
                     Tab.LOCAL -> LocalScreen(vm)
+                    Tab.PODCASTS -> PodcastsScreen(vm)
                     Tab.SETTINGS -> SettingsScreen(vm)
                 }
             }
@@ -2106,13 +2549,26 @@ fun PlayScreen(vm: AppViewModel) {
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 var sleepOpen by remember { mutableStateOf(false) }
+                val isPodcastNow = ps.podcastFeedTitle.isNotBlank()
                 PixelButton(
                     vm.strings.s_sleepTimer + if (vm.sleepMode.isNotBlank()) " ✓ " + vm.sleepLabel() else "",
                     { sleepOpen = true },
-                    Modifier.width(220.dp),
+                    Modifier.weight(1f).padding(end = if (isPodcastNow) 4.dp else 0.dp),
                     color = if (vm.sleepMode.isNotBlank()) PixelYellow else PixelCyan,
                     fontSize = 11
                 )
+                if (isPodcastNow) {
+                    PixelButton(
+                        "🎧 " + ps.podcastFeedTitle.take(18) + " " + ps.podcastSpeed.toString().trimEnd('0').trimEnd('.') + "x/" + ps.podcastTrim,
+                        {
+                            val feed = vm.podcastFeeds.firstOrNull { it.title == ps.podcastFeedTitle }
+                            if (feed != null) vm.podcastEffectsFeed = feed
+                        },
+                        Modifier.weight(1f).padding(start = 4.dp),
+                        color = PixelYellow,
+                        fontSize = 10
+                    )
+                }
                 if (sleepOpen) {
                     AlertDialog(
                         onDismissRequest = { sleepOpen = false },
@@ -2165,6 +2621,29 @@ fun PlayScreen(vm: AppViewModel) {
             }
         }
         Spacer(Modifier.height(10.dp))
+            }
+        }
+        if (vm.podcastChapters.isNotEmpty()) {
+            item(key = "play:podcast-chapters") {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    PixelFrame(Modifier.fillMaxWidth(), border = PixelYellow) {
+                        PodcastChaptersBlock(vm, ps)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+        }
+        if (ps.podcastFeedTitle.isNotBlank()) {
+            item(key = "play:podcast-effects") {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    PixelFrame(Modifier.fillMaxWidth(), border = PixelYellow) {
+                        Text(
+                            "🎧 " + ps.podcastFeedTitle + " · " + ps.podcastSpeed.toString().trimEnd('0').trimEnd('.') + "x · " + ps.podcastTrim + " · " + ps.podcastBoostDb.toString().trimEnd('0').trimEnd('.') + "dB",
+                            color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
             }
         }
         item(key = "play:queue-header") {
