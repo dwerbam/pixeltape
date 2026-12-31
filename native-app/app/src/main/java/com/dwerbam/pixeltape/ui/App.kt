@@ -87,6 +87,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var localIndex by mutableStateOf(-1)
     var playbackSource by mutableStateOf("remote")
     var upNextEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
+    var recentEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
     val playListState = androidx.compose.foundation.lazy.LazyListState()
     val localListState = androidx.compose.foundation.lazy.LazyListState()
     val settingsScrollState = androidx.compose.foundation.ScrollState(0)
@@ -137,6 +138,8 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             }.collect { scheduleSessionSave() }
         }
     }
+
+    fun scheduleSessionSavePublic() = scheduleSessionSave()
 
     private fun scheduleSessionSave() {
         if (restoringSessionMarker != 0L) return
@@ -189,13 +192,52 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                 arr.put(o)
             }
             root.put("queue", arr)
+            val recArr = org.json.JSONArray()
+            for (e in recentEntries.take(50)) {
+                val o = org.json.JSONObject()
+                o.put("name", e.name)
+                o.put("remotePath", e.remotePath)
+                o.put("fullPath", e.fullPath)
+                o.put("isDir", e.isDir)
+                if (e.size != null) o.put("size", e.size)
+                o.put("ext", e.ext)
+                o.put("sourceId", e.sourceId)
+                o.put("sourceName", e.sourceName)
+                recArr.put(o)
+            }
+            root.put("recents", recArr)
             config.sessionJson = root.toString()
         }
     }
 
     private fun restoreSessionIfAny() {
         val raw = config.sessionJson
-        if (raw.isBlank() || upNextEntries.isNotEmpty()) return
+        if (raw.isBlank()) return
+        // Recents se restauran siempre (aunque ya haya cola en memoria).
+        runCatching {
+            val root0 = org.json.JSONObject(raw)
+            val rec = root0.optJSONArray("recents")
+            if (rec != null && recentEntries.isEmpty()) {
+                val rl = mutableListOf<RemoteEntry>()
+                for (i in 0 until rec.length()) {
+                    val o = rec.optJSONObject(i) ?: continue
+                    rl.add(
+                        RemoteEntry(
+                            name = o.optString("name"),
+                            remotePath = o.optString("remotePath"),
+                            fullPath = o.optString("fullPath", o.optString("remotePath")),
+                            isDir = o.optBoolean("isDir", false),
+                            size = if (o.has("size")) o.optLong("size") else null,
+                            ext = o.optString("ext"),
+                            sourceId = o.optString("sourceId"),
+                            sourceName = o.optString("sourceName")
+                        )
+                    )
+                }
+                if (rl.isNotEmpty()) recentEntries = rl
+            }
+        }
+        if (upNextEntries.isNotEmpty()) return
         val restoreMarker = System.nanoTime()
         restoringSessionMarker = restoreMarker
         try {
@@ -337,6 +379,30 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             queueIndex = idx; localIndex = idx
         }
         PlayerState.publish(c, PlayerState._state.value.title, PlayerState._state.value.subtitle)
+    }
+
+    /** Registra un tema recién iniciado en Recientes (deduplicado, máx. 50). */
+    fun recordRecent(entry: RemoteEntry) {
+        if (!entry.isAudio() || entry.remotePath.isBlank()) return
+        val key = entry.sourceId + "|" + entry.remotePath
+        val rest = recentEntries.filter { (it.sourceId + "|" + it.remotePath) != key }
+        recentEntries = (listOf(entry) + rest).take(50)
+        scheduleSessionSave()
+    }
+
+    /** Tocar un reciente: local si ya está guardado; si no, su carpeta en streaming. */
+    fun playRecent(entry: RemoteEntry) {
+        val local = tracks.firstOrNull { it.id == localIdForEntry(entry) }
+        if (local != null && local.ext.lowercase() !in PLAYLIST_EXTS) {
+            val folder = local.remotePath.substringBeforeLast('/', "")
+            val siblings = tracks.filter {
+                it.ext.lowercase() !in PLAYLIST_EXTS && it.ext.lowercase() in AUDIO_EXTS &&
+                    (folder.isBlank() || it.remotePath.substringBeforeLast('/', "") == folder)
+            }.sortedBy { it.remotePath.lowercase() }
+            val at = siblings.indexOfFirst { it.id == local.id }.coerceAtLeast(0)
+            if (siblings.isNotEmpty()) { playLocalList(siblings, at); return }
+        }
+        playRemote(entry)
     }
 
     fun setStatus(msg: String) { statusMsg = msg }
@@ -488,6 +554,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val fresh = entriesIn.filter { it.isAudio() }
         if (fresh.isEmpty()) return
         val start = index.coerceIn(0, fresh.lastIndex)
+        if (!paused) recordRecent(fresh[start])
         val existing = if (replace) emptyList() else upNextEntries
         val entries = fresh + existing
         upNextEntries = entries
@@ -534,6 +601,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             return
         }
         if (upNextEntries.size == 1 && c.mediaItemCount == 0) {
+            recordRecent(e)
             scope.launch {
                 val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { queueMediaItems(upNextEntries) }
                 applyControllerQueue(c, 0, items = items)
@@ -654,6 +722,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         if (idx !in upNextEntries.indices) return
         c.seekTo(idx, 0L); c.play()
         queueIndex = idx; localIndex = idx
+        recordRecent(upNextEntries[idx])
         syncPlayState()
     }
 
@@ -1844,6 +1913,46 @@ fun PlayScreen(vm: AppViewModel) {
                         }
                     }
                     HorizontalDivider(color = Color(0xFF2B1260))
+            }
+        }
+        if (vm.recentEntries.isNotEmpty()) {
+            item(key = "play:recents-header") {
+                Column(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    PixelFrame(Modifier.fillMaxWidth(), border = PixelYellow) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(vm.strings.s_recents, color = PixelYellow, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { vm.recentEntries = emptyList(); vm.scheduleSessionSavePublic() }) {
+                                Text(vm.strings.s_clearRecents, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            itemsIndexed(vm.recentEntries.take(12), key = { _, e -> "r:${e.sourceId}|${e.remotePath}" }) { _, entry ->
+                Column(Modifier.fillMaxWidth().background(Color(0xFF12041F)).padding(horizontal = 10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { vm.playRecent(entry) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🕐", color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.width(28.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                displayTitle(entry.name),
+                                color = Color(0xFFE8E6FF),
+                                fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                entry.remotePath,
+                                color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFF2B1260))
+                }
             }
         }
     }

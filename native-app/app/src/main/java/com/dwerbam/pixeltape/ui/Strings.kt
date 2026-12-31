@@ -164,6 +164,8 @@ class Strings(val lang: AppLang) {
     val s_qrNoScanner get() = pick(lang, "No QR scanner app found. Paste the link instead.", "Sin app de escaneo QR. Pega el enlace.", "Nessuna app di scansione QR. Incolla il link.", "Aucune application de scan QR. Collez le lien.", "Keine QR-Scanner-App gefunden. Link einfügen.", "Nenhum app de leitura de QR. Cole o link.")
     val s_qrScanHint get() = pick(lang, "Point at the QR code", "Apunta al código QR", "Punta al codice QR", "Visez le code QR", "Auf den QR-Code zeigen", "Aponte para o código QR")
     val s_qrScanDenied get() = pick(lang, "Camera permission denied. Paste the link instead.", "Permiso de cámara denegado. Pega el enlace.", "Permesso fotocamera negato. Incolla il link.", "Autorisation caméra refusée. Collez le lien.", "Kamera-Berechtigung verweigert. Link einfügen.", "Permissão da câmera negada. Cole o link.")
+    val s_recents get() = pick(lang, "🕐 Recents", "🕐 Recientes", "🕐 Recenti", "🕐 Récents", "🕐 Zuletzt", "🕐 Recentes")
+    val s_clearRecents get() = pick(lang, "Clear recents", "Borrar recientes", "Cancella recenti", "Effacer les récents", "Verlauf löschen", "Limpar recentes")
     val s_language get() = pick(lang, "LANGUAGE", "IDIOMA", "LINGUA", "LANGUE", "SPRACHE", "IDIOMA")
 
     val s_certTitle get() = pick(lang, "🔒 Unverified certificate", "🔒 Certificado no verificado", "🔒 Certificato non verificato", "🔒 Certificat non vérifié", "🔒 Nicht verifiziertes Zertifikat", "🔒 Certificado não verificado")

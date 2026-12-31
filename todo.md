@@ -130,7 +130,7 @@ F1. **Podcasts (RSS)** — `propuesta` · esfuerzo: medio-alto
      redirects http→https se siguen; algunas CDNs cortan el Range
      (descarga sin reanudar). Nada de scraping de plataformas cerradas.
 
-F2. **Historial / “Recientes”** — `propuesta` · esfuerzo: bajo-medio
+F2. **Historial / “Recientes”** — `hecha` (validada en teléfono)
    - Últimos temas reproducidos (locales y remotos) con hora, en PLAY
      bajo la cola o en una sección de EXPLORAR; tocar reproduce.
    - Ganancia: volver a lo último sin recordar carpeta.
