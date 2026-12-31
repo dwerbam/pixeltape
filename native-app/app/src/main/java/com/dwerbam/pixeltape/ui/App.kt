@@ -509,11 +509,60 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         }
     }
 
+    /** Acciones rápidas por canal: marcar todo, borrar descargas, aplicar reciclado ya. */
+    fun markAllPodcastEpisodesPlayed(feedId: String) {
+        scopeLaunch {
+            val now = System.currentTimeMillis()
+            for (ep in config.dao.getPodcastEpisodesOf(feedId)) {
+                config.dao.upsertPodcastEpisode(ep.copy(isNew = false, playedAtMs = if (ep.playedAtMs > 0) ep.playedAtMs else now, playPositionMs = 0L))
+            }
+            reloadPodcastEpisodes()
+            setStatus(strings.s_podcastMarkAllPlayed)
+        }
+    }
+    fun markAllPodcastEpisodesUnplayed(feedId: String) {
+        scopeLaunch {
+            for (ep in config.dao.getPodcastEpisodesOf(feedId)) {
+                config.dao.upsertPodcastEpisode(ep.copy(isNew = false, playedAtMs = 0L, playPositionMs = 0L))
+            }
+            reloadPodcastEpisodes()
+            setStatus(strings.s_podcastMarkAllUnplayed)
+        }
+    }
+    fun markLatest3PodcastNew(feedId: String) {
+        scopeLaunch {
+            val eps = config.dao.getPodcastEpisodesOf(feedId).sortedByDescending { it.pubDateMs }
+            val keepNew = eps.take(3).map { it.episodeKey }.toSet()
+            for (ep in eps) {
+                val shouldNew = ep.episodeKey in keepNew
+                if (shouldNew != ep.isNew) config.dao.upsertPodcastEpisode(ep.copy(isNew = shouldNew))
+            }
+            reloadPodcastEpisodes()
+            setStatus(strings.s_podcastMarkAllNew)
+        }
+    }
+    fun deleteAllPodcastDownloads(feedId: String) {
+        scopeLaunch {
+            val eps = config.dao.getPodcastEpisodesOf(feedId).filter { it.downloaded }
+            for (ep in eps) downloads.deletePodcastEpisodeFile(ep)
+            reloadPodcastEpisodes()
+            setStatus(strings.s_podcastDeleteAllDownloads)
+        }
+    }
+    fun applyPodcastAutoDeleteNow(feedId: String) {
+        scopeLaunch {
+            val eps = config.dao.getPodcastEpisodesOf(feedId)
+            for (ep in eps) downloads.applyAutoDeletePlayed(ep.episodeKey)
+            reloadPodcastEpisodes()
+            setStatus(strings.s_podcastApplyPlayedDelete)
+        }
+    }
+
     fun savePodcastEffects(feedId: String, effects: PodcastEffects) {
         scopeLaunch {
             val feed = config.dao.getPodcastFeed(feedId) ?: return@scopeLaunch
             config.dao.upsertPodcastFeed(feed.copy(effectsJson = effects.toJson()))
-            podcastEffectsFeed = config.dao.getPodcastFeed(feedId)
+            // NO reasignar podcastEffectsFeed aquí: reabriría el diálogo tras pulsar OK.
             // Si el canal actual está sonando, el servicio reaplica en la próxima transición;
             // aquí forzamos velocidad inmediata del controller si es de este feed
             // (el recorte de silencios/boost viven en el servicio).

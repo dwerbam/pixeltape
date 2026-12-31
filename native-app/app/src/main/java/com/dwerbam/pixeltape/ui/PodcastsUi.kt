@@ -207,6 +207,26 @@ fun PodcastsScreen(vm: AppViewModel) {
                                         onClick = { feedMenu = false; vm.scopeLaunch { vm.refreshPodcastFeed(feed.id) } }
                                     )
                                     DropdownMenuItem(
+                                        text = { Text(vm.strings.s_podcastMarkAllPlayed, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                        onClick = { feedMenu = false; vm.markAllPodcastEpisodesPlayed(feed.id) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(vm.strings.s_podcastMarkAllUnplayed, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                        onClick = { feedMenu = false; vm.markAllPodcastEpisodesUnplayed(feed.id) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(vm.strings.s_podcastMarkAllNew, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                        onClick = { feedMenu = false; vm.markLatest3PodcastNew(feed.id) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(vm.strings.s_podcastDeleteAllDownloads, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                        onClick = { feedMenu = false; vm.deleteAllPodcastDownloads(feed.id) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(vm.strings.s_podcastApplyPlayedDelete, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                        onClick = { feedMenu = false; vm.applyPodcastAutoDeleteNow(feed.id) }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("🗑 " + vm.strings.s_podcastDeleteFeed, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
                                         onClick = { feedMenu = false; deleteConfirmFor = feed }
                                     )
@@ -382,6 +402,26 @@ fun PodcastChannelScreen(
                                     onClick = { feedMenuOpen = false; vm.scopeLaunch { vm.refreshPodcastFeed(feed.id) } }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(vm.strings.s_podcastMarkAllPlayed, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                    onClick = { feedMenuOpen = false; vm.markAllPodcastEpisodesPlayed(feed.id) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(vm.strings.s_podcastMarkAllUnplayed, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                    onClick = { feedMenuOpen = false; vm.markAllPodcastEpisodesUnplayed(feed.id) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(vm.strings.s_podcastMarkAllNew, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                    onClick = { feedMenuOpen = false; vm.markLatest3PodcastNew(feed.id) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(vm.strings.s_podcastDeleteAllDownloads, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                    onClick = { feedMenuOpen = false; vm.deleteAllPodcastDownloads(feed.id) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(vm.strings.s_podcastApplyPlayedDelete, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                    onClick = { feedMenuOpen = false; vm.applyPodcastAutoDeleteNow(feed.id) }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("🗑 " + vm.strings.s_podcastDeleteFeed, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
                                     onClick = { feedMenuOpen = false; onDeleteFeed() }
                                 )
@@ -508,7 +548,6 @@ fun PodcastEffectsDialog(vm: AppViewModel, feed: PodcastFeedEntity, onDismiss: (
     var boost by remember(feed.id) { mutableFloatStateOf(initial.volumeBoostDb) }
     var skipIntro by remember(feed.id) { mutableIntStateOf(initial.skipIntroSec) }
     var skipOutro by remember(feed.id) { mutableIntStateOf(initial.skipOutroSec) }
-    var autoDeletePlayed by remember(feed.id) { mutableStateOf(initial.autoDeletePlayed) }
     var autoDeleteDays by remember(feed.id) { mutableIntStateOf(initial.autoDeleteAfterDays) }
     var autoDownload by remember(feed.id) { mutableStateOf(initial.autoDownload) }
     var keepMax by remember(feed.id) { mutableIntStateOf(initial.keepMaxEpisodes) }
@@ -522,7 +561,7 @@ fun PodcastEffectsDialog(vm: AppViewModel, feed: PodcastFeedEntity, onDismiss: (
             volumeBoostDb = boost.coerceIn(-12f, 6f),
             skipIntroSec = skipIntro.coerceAtLeast(0),
             skipOutroSec = skipOutro.coerceAtLeast(0),
-            autoDeletePlayed = autoDeletePlayed,
+            autoDeletePlayed = autoDeleteDays > 0,
             autoDeleteAfterDays = autoDeleteDays.coerceAtLeast(0),
             autoDownload = autoDownload,
             keepMaxEpisodes = keepMax.coerceAtLeast(0),
@@ -621,7 +660,7 @@ fun PodcastEffectsDialog(vm: AppViewModel, feed: PodcastFeedEntity, onDismiss: (
                     onSelect = { limitGb = it },
                     modifier = Modifier.fillMaxWidth()
                 )
-                ToggleRow(vm.strings.s_podcastAutoDeletePlayed, autoDeletePlayed) { autoDeletePlayed = it }
+                // Sin toggle redundante: el combo de días ya manda (0 = nunca).
                 PixelComboBox(
                     label = vm.strings.s_podcastAutoDeleteDays,
                     options = listOf(0, 1, 7, 30, 90, 180, 365),
