@@ -1595,6 +1595,8 @@ fun PlayScreen(vm: AppViewModel) {
     var playCover by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var playCoverKey by remember { mutableStateOf("") }
     var playCoverEntry by remember { mutableStateOf<RemoteEntry?>(null) }
+    var deckMode by remember { mutableStateOf("cassette") }
+    val showBigCover = deckMode == "cover" && playCover != null
     LaunchedEffect(ps.subtitle) {
         val key = ps.subtitle
         playCoverKey = key
@@ -1621,23 +1623,61 @@ fun PlayScreen(vm: AppViewModel) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
             PixelFrame(Modifier.fillMaxWidth()) {
                 if (playCover != null) {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CoverImage(
-                            bitmap = playCover,
-                            contentDescription = vm.strings.s_viewCover,
-                            modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth(0.55f).aspectRatio(1f).border(2.dp, PixelCyan)
-                                .clickable { playCoverEntry?.let { vm.openCover(it) } }
+                    if (showBigCover) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CoverImage(
+                                bitmap = playCover,
+                                contentDescription = vm.strings.s_viewCover,
+                                modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(0.92f).aspectRatio(1f).border(2.dp, PixelCyan)
+                                    .clickable { playCoverEntry?.let { vm.openCover(it) } }
+                            )
+                        }
+                    } else {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CoverImage(
+                                bitmap = playCover,
+                                contentDescription = vm.strings.s_viewCover,
+                                modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth(0.55f).aspectRatio(1f).border(2.dp, PixelCyan)
+                                    .clickable { playCoverEntry?.let { vm.openCover(it) } }
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        CassetteView(
+                            title = ps.title,
+                            playing = ps.isPlaying,
+                            progress = if (ps.durationMs > 0) ps.positionMs.toFloat() / ps.durationMs.toFloat() else 0.08f,
+                            albumKey = albumKeyOf(ps.subtitle, ps.title),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                } else {
+                    CassetteView(
+                        title = ps.title,
+                        playing = ps.isPlaying,
+                        progress = if (ps.durationMs > 0) ps.positionMs.toFloat() / ps.durationMs.toFloat() else 0.08f,
+                        albumKey = albumKeyOf(ps.subtitle, ps.title),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-                CassetteView(
-                    title = ps.title,
-                    playing = ps.isPlaying,
-                    progress = if (ps.durationMs > 0) ps.positionMs.toFloat() / ps.durationMs.toFloat() else 0.08f,
-                    albumKey = albumKeyOf(ps.subtitle, ps.title),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (playCover != null) {
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                        Box(
+                            Modifier.background(if (showBigCover) PixelYellow else PixelCyan)
+                                .border(2.dp, Color.Black)
+                                .clickable { deckMode = if (showBigCover) "cassette" else "cover" }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                if (showBigCover) vm.strings.s_deckCassette else vm.strings.s_deckCover,
+                                color = Color.Black,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     LedDot(on = ps.isPlaying)

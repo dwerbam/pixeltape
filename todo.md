@@ -39,7 +39,7 @@ V1. **Portadas en filas de EXPLORAR/LOCAL** — `descartada` (28/12/2026, no con
    - Decisión: no implementar por ahora; la portada ya sale al entrar
      en la carpeta y en PLAY.
 
-V2. **Modo “deck” en PLAY: cassette o portada a pantalla casi completa** — `propuesta`
+V2. **Modo “deck” en PLAY: cassette o portada a pantalla casi completa** — `hecha` (validada en teléfono)
    - Alternar con un toque entre cassette y portada grande centrada,
      respetando el scroll guardado y sin tapar los controles.
    - Ganancia: ver la carátula en grande sin abrir el visor.

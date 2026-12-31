@@ -70,6 +70,8 @@ class Strings(val lang: AppLang) {
     val s_alreadyQueued get() = pick(lang, "Already in queue or saved.", "Ya está en la cola o guardado.", "Già in coda o salvato.", "Déjà en file ou enregistré.", "Bereits in Warteschlange oder gespeichert.", "Já está na fila ou salvo.")
     val s_folderDownloadFailed get() = pick(lang, "Could not download folder.", "No se pudo descargar la carpeta.", "Impossibile scaricare la cartella.", "Impossible de télécharger le dossier.", "Ordner konnte nicht heruntergeladen werden.", "Não foi possível baixar a pasta.")
     val s_cover get() = pick(lang, "Cover", "Portada", "Copertina", "Pochette", "Cover", "Capa")
+    val s_deckCover get() = pick(lang, "🖼 COVER", "🖼 PORTADA", "🖼 COPERTINA", "🖼 POCHETTE", "🖼 COVER", "🖼 CAPA")
+    val s_deckCassette get() = pick(lang, "📼 CASSETTE", "📼 CASSETTE", "📼 CASSETTA", "📼 CASSETTE", "📼 KASSETTE", "📼 CASSETE")
     val s_viewCover get() = pick(lang, "View cover", "Ver portada", "Visualizza copertina", "Voir la pochette", "Cover anzeigen", "Ver capa")
     val s_close get() = pick(lang, "Close", "Cerrar", "Chiudi", "Fermer", "Schließen", "Fechar")
     val s_upNext get() = pick(lang, "UP NEXT", "A CONTINUACIÓN", "SUCCESSIVAMENTE", "À SUIVRE", "ALS NÄCHSTES", "A SEGUIR")
