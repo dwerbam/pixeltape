@@ -629,6 +629,61 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
 
     fun isPodcastSubscribed(feedUrl: String): Boolean = podcastFeeds.any { it.feedUrl.equals(feedUrl.trim(), true) }
 
+    fun folderOfPath(path: String): String {
+        val clean = path.removePrefix("💾 ").trim()
+        return clean.substringBeforeLast('/', "")
+    }
+
+    /** Búsqueda inversa desde PLAY: abre el origen de lo que suena (canal / carpeta LOCAL / carpeta EXPLORAR). */
+    fun openCurrentSource() {
+        val ps = PlayerState._state.value
+        val clean = ps.subtitle.removePrefix("💾 ").trim()
+        val idx = queueIndex.coerceAtLeast(0)
+        val entry = upNextEntries.getOrNull(idx)
+            ?: upNextEntries.firstOrNull { it.remotePath == clean }
+            ?: localQueueEntries.getOrNull(localIndex.coerceAtLeast(0))
+            ?: queueEntries.getOrNull(queueIndex.coerceAtLeast(0))
+        // Podcast: ir a su canal (por feedId del mediaId/entrada o por título publicado).
+        val feedId = entry?.sourceId?.removePrefix("podcast:")
+        val feedById = if (!feedId.isNullOrBlank() && feedId.startsWith("podcast:")) null else podcastFeeds.firstOrNull { it.id == feedId }
+        val feed = feedById
+            ?: podcastFeeds.firstOrNull { it.title == ps.podcastFeedTitle && ps.podcastFeedTitle.isNotBlank() }
+            ?: entry?.let { e -> podcastFeeds.firstOrNull { f -> podcastEpisodesByFeed[f.id].orEmpty().any { it.enclosureUrl == e.fullPath || it.localId == localIdForEntry(e) || downloads.podcastEntryFor(it, f)?.remotePath == e.remotePath } } }
+        if (feed != null && (entry?.sourceId?.startsWith("podcast:") == true || ps.podcastFeedTitle.isNotBlank())) {
+            podcastSelectedFeedId = feed.id
+            podcastSearchOpen = false
+            tab = Tab.PODCASTS
+            return
+        }
+        val path = entry?.remotePath?.ifBlank { clean } ?: clean
+        if (path.isBlank()) return
+        val folder = folderOfPath(path).ifBlank { "/" }
+        val isLocal = playbackSource == "local" || ps.subtitle.startsWith("💾") ||
+            (entry != null && tracks.any { it.id == localIdForEntry(entry) })
+        if (isLocal) {
+            localPath = folder
+            // Abre la cadena de carpetas hasta el tema.
+            val segs = folder.trim('/').split('/').filter { it.isNotBlank() }
+            val open = mutableSetOf<String>()
+            var acc = ""
+            for (seg in segs) { acc += "/$seg"; open += acc }
+            localOpenFolders = open
+            localFilter = ""
+            localSearchOpen = false
+            tab = Tab.LOCAL
+            return
+        }
+        // Remoto: fuente de la entrada manda; si no está en la cola, la activa.
+        val src = entry?.let { config.sourceById(it.sourceId) } ?: config.activeSource()
+        if (src != null) {
+            config.setActive(src.id)
+            tab = Tab.EXPLORE
+            scopeLaunch { navigate(folder) }
+            return
+        }
+        tab = Tab.EXPLORE
+    }
+
     fun podcastEpisodesFor(feedId: String): List<PodcastEpisodeEntity> {
         val all = podcastEpisodesByFeed[feedId].orEmpty()
         return when (podcastEpisodesFilter) {
@@ -2547,7 +2602,7 @@ fun PlayScreen(vm: AppViewModel) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     LedDot(on = ps.isPlaying)
                     Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.weight(1f).padding(horizontal = 4.dp).clickable { vm.openCurrentSource() }, horizontalAlignment = Alignment.CenterHorizontally) {
                         TickerText(displayTitle(ps.title), color = PixelGreen, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         if (ps.subtitle.isNotBlank()) TickerText(displayTitle(ps.subtitle), color = PixelMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
@@ -2625,8 +2680,8 @@ fun PlayScreen(vm: AppViewModel) {
                     PixelButton(
                         "🎧 " + ps.podcastFeedTitle.take(18) + " " + ps.podcastSpeed.toString().trimEnd('0').trimEnd('.') + "x/" + ps.podcastTrim,
                         {
-                            val feed = vm.podcastFeeds.firstOrNull { it.title == ps.podcastFeedTitle }
-                            if (feed != null) vm.podcastEffectsFeed = feed
+                            // Chip amarillo = ir al canal del que viene el episodio.
+                            vm.openCurrentSource()
                         },
                         Modifier.weight(1f).padding(start = 4.dp),
                         color = PixelYellow,
@@ -2703,7 +2758,8 @@ fun PlayScreen(vm: AppViewModel) {
                     PixelFrame(Modifier.fillMaxWidth(), border = PixelYellow) {
                         Text(
                             "🎧 " + ps.podcastFeedTitle + " · " + ps.podcastSpeed.toString().trimEnd('0').trimEnd('.') + "x · " + ps.podcastTrim + " · " + ps.podcastBoostDb.toString().trimEnd('0').trimEnd('.') + "dB",
-                            color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+                            color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { vm.openCurrentSource() }
                         )
                     }
                     Spacer(Modifier.height(10.dp))

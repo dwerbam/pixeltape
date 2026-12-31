@@ -254,8 +254,12 @@ fun PodcastsScreen(vm: AppViewModel) {
                             Modifier.fillMaxWidth().clickable { vm.podcastSelectedFeedId = feed.id },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (feed.artworkUrl.isNotBlank()) {
-                                LaunchedEffect(feed.id, feed.artworkUrl) { loadCover("feed:" + feed.id, feed.artworkUrl) }
+                            val channelArt = feed.artworkUrl.ifBlank {
+                                vm.podcastEpisodesByFeed[feed.id].orEmpty()
+                                    .maxByOrNull { it.pubDateMs }?.artworkUrl.orEmpty()
+                            }
+                            if (channelArt.isNotBlank()) {
+                                LaunchedEffect(feed.id, channelArt) { loadCover("feed:" + feed.id, channelArt) }
                                 val bmp = coverBitmaps["feed:" + feed.id]
                                 if (bmp != null) {
                                     CoverImage(bmp, vm.strings.s_cover, Modifier.size(56.dp).border(2.dp, PixelCyan))

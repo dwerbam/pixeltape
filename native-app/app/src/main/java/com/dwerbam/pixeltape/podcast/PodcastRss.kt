@@ -189,7 +189,12 @@ object PodcastRssParser {
                             inItem = true
                             cur = mutableMapOf(); curArtwork = ""; curChapters = ""; curTitle = ""; curLink = ""
                         }
-                        ln == "image" && inChannel && !inItem -> inImage = true
+                        ln == "image" && inChannel && !inItem -> {
+                            inImage = true
+                            // <itunes:image href="…"/> de canal (con namespaces ln ya es "image").
+                            val href = attr("href")
+                            if (href.isNotBlank()) metaArtwork = href
+                        }
                         inItem && ln == "enclosure" -> {
                             cur["enclosureUrl"] = attr("url")
                             cur["enclosureLength"] = attr("length").ifBlank { "0" }
@@ -199,7 +204,7 @@ object PodcastRssParser {
                             val href = attr("href")
                             if (href.isNotBlank()) curArtwork = href
                         }
-                        inChannel && !inItem && ln == "image" && rawName.startsWith("itunes:") -> {
+                        inChannel && !inItem && ln == "image" -> {
                             val href = attr("href")
                             if (href.isNotBlank()) metaArtwork = href
                         }
