@@ -415,16 +415,61 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         if (ep.localId.isNotBlank()) tracks.firstOrNull { it.id == ep.localId }?.let { return it }
         val entry = podcastEntryForEpisode(ep) ?: return null
         return tracks.firstOrNull { it.id == localIdForEntry(entry) }
+            ?: tracks.firstOrNull { it.remotePath == entry.remotePath }
+    }
+
+    /** URI reproducible de un episodio descargado (fichero o SAF), o null si no está en disco. */
+    fun podcastLocalUri(ep: PodcastEpisodeEntity): String? {
+        val t = podcastLocalTrack(ep) ?: return null
+        val f = downloads.resolveTrackFile(t)
+        if (f != null) return Uri.fromFile(f).toString()
+        return resolveSafUriCached(t)?.toString()
     }
 
     fun playPodcastEpisode(ep: PodcastEpisodeEntity) {
         if (ep.enclosureUrl.isBlank()) { setStatus(strings.s_podcastNoAudio); return }
-        val local = podcastLocalTrack(ep)
+        val localUri = podcastLocalUri(ep)
         val entry = podcastEntryForEpisode(ep)
-        if (local != null && entry != null) {
-            // Reproduce desde local (fichero/SAF) sin red.
-            playLocalList(listOf(local), 0)
+        // Descargado: reproducir SIEMPRE desde el fichero local/SAF (la CDN de Anchor
+        // da 404 a ExoPlayer en streaming; el fichero ya está en disco).
+        if (localUri != null) {
+            val feed0 = podcastFeeds.firstOrNull { it.id == ep.feedId }
+            val item0 = PlaybackService.mediaItemForPodcast(
+                feedId = ep.feedId,
+                guid = ep.guid,
+                title = ep.title.ifBlank { playbackFallbackName(ep) },
+                subtitle = feed0?.title ?: ep.feedId,
+                artist = feed0?.author.orEmpty(),
+                localUri = localUri
+            )
+            val c0 = controller
+            if (c0 == null) {
+                pendingPlay = PendingPlay.Items(listOf(item0), 0)
+                if (entry != null) {
+                    upNextEntries = listOf(entry)
+                    queueEntries = upNextEntries; localQueueEntries = upNextEntries
+                }
+                playbackSource = "queue"; queueIndex = 0; localIndex = 0
+                PlayerState._state.value = PlayerState._state.value.copy(title = ep.title, subtitle = feed0?.title ?: ep.feedId)
+                setStatus(strings.s_connectingPlayer)
+                scopeLaunch { connectController() }
+                tab = Tab.PLAY
+                return
+            }
+            c0.setMediaItems(listOf(item0), 0, ep.playPositionMs.coerceAtLeast(0L))
+            c0.prepare(); c0.play()
+            if (entry != null) {
+                upNextEntries = listOf(entry)
+                queueEntries = upNextEntries; localQueueEntries = upNextEntries
+            }
+            queueIndex = 0; localIndex = 0
+            playbackSource = "queue"
+            PlayerState._state.value = PlayerState._state.value.copy(title = ep.title, subtitle = feed0?.title ?: ep.feedId)
             tab = Tab.PLAY
+            scopeLaunch {
+                config.dao.upsertPodcastEpisode(ep.copy(isNew = false))
+                loadPodcastChaptersFor(ep)
+            }
             return
         }
         // Streaming directo por URL (sin pasar por WebDAV/SFTP).
@@ -475,7 +520,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val entry = podcastEntryForEpisode(ep) ?: RemoteEntry(
             name = title, remotePath = ep.enclosureUrl, fullPath = ep.enclosureUrl,
             isDir = false, size = ep.enclosureLength.takeIf { it > 0 }, ext = extOf(ep.enclosureUrl),
-            sourceId = "podcast:" + ep.feedId, sourceName = subtitle
+            sourceId = if (ep.feedId.startsWith("podcast:")) ep.feedId else "podcast:" + ep.feedId, sourceName = subtitle
         )
         recordRecent(entry)
     }
@@ -2746,6 +2791,19 @@ fun PlayScreen(vm: AppViewModel) {
             }
         }
         Spacer(Modifier.height(10.dp))
+            }
+        }
+        if (ps.playbackError.isNotBlank()) {
+            item(key = "play:playback-error") {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    PixelFrame(Modifier.fillMaxWidth(), border = PixelMagenta) {
+                        Text(
+                            vm.strings.s_playbackError(ps.playbackError),
+                            color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
             }
         }
         if (vm.podcastChapters.isNotEmpty()) {

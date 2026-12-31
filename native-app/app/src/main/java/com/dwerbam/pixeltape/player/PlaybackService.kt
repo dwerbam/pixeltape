@@ -53,6 +53,7 @@ data class PlaybackState(
     val visualizerReal: Boolean = false,
     val accentArgb: Int = 0,
     val hasCover: Boolean = false,
+    val playbackError: String = "",
     // Efectos por canal de podcast (P1); valores por defecto = sin tocar música.
     val podcastSpeed: Float = 1f,
     val podcastTrim: String = "off",
@@ -66,6 +67,7 @@ object PlayerState {
     fun publish(p: Player, title: String = _state.value.title, subtitle: String = _state.value.subtitle) {
         val prev = _state.value
         val trackChanged = title != prev.title || subtitle != prev.subtitle
+        val err = if (trackChanged) "" else prev.playbackError
         val next = PlaybackState(
             isPlaying = p.isPlaying,
             positionMs = if (p.duration > 0) p.currentPosition else 0L,
@@ -82,7 +84,8 @@ object PlayerState {
             podcastSpeed = prev.podcastSpeed,
             podcastTrim = prev.podcastTrim,
             podcastBoostDb = prev.podcastBoostDb,
-            podcastFeedTitle = prev.podcastFeedTitle
+            podcastFeedTitle = prev.podcastFeedTitle,
+            playbackError = err
         )
         if (next != prev) _state.value = next
     }
@@ -99,6 +102,13 @@ object PlayerState {
     fun publishHasCover(has: Boolean) {
         if (_state.value.hasCover == has) return
         _state.value = _state.value.copy(hasCover = has)
+    }
+    fun publishPlaybackError(message: String) {
+        _state.value = _state.value.copy(playbackError = message)
+    }
+    fun clearPlaybackError() {
+        if (_state.value.playbackError.isBlank()) return
+        _state.value = _state.value.copy(playbackError = "")
     }
     /** Efectos del canal actual (P1): velocidad/silencios/boost visibles en PLAY. */
     fun publishPodcastEffects(effects: PodcastEffects?, feedTitle: String?) {
@@ -206,6 +216,7 @@ class PlaybackService : MediaSessionService() {
         player = p
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) PlayerState.clearPlaybackError()
                 PlayerState.publish(p)
                 updateWakeLock(isPlaying)
                 updateNotification()
@@ -231,6 +242,15 @@ class PlaybackService : MediaSessionService() {
                 updateNotification()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) PlayerState.clearPlaybackError()
+                PlayerState.publish(p)
+                updateNotification()
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // Antes el error quedaba solo en logcat (404/HLS/etc.) y PLAY parecía mudo sin causa.
+                val msg = error.message ?: error.errorCodeName
+                val cause = generateSequence(error.cause) { it.cause }.firstOrNull { it.message != null }?.message
+                PlayerState.publishPlaybackError(listOfNotNull(msg, cause).distinct().joinToString(": ").take(160))
                 PlayerState.publish(p)
                 updateNotification()
             }

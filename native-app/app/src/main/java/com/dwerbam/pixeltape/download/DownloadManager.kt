@@ -87,7 +87,7 @@ class DownloadManager(
             isDir = false,
             size = episode.enclosureLength.takeIf { it > 0 },
             ext = ext,
-            sourceId = "podcast:" + episode.feedId,
+            sourceId = if (episode.feedId.startsWith("podcast:")) episode.feedId else "podcast:" + episode.feedId,
             sourceName = feed?.title.orEmpty()
         )
     }
