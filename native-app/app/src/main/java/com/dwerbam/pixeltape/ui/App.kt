@@ -250,8 +250,13 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                 lastCheckedAt = now
             )
             config.dao.upsertPodcastFeed(feed)
-            // Episodios: inserta nuevos, actualiza existentes y marca como nuevos los nunca vistos.
+            // Episodios: inserta nuevos, actualiza existentes.
+            // Al suscribir: solo los 3 más recientes quedan como NEW (resto visto).
             val existingEps = config.dao.getPodcastEpisodesOf(feedId).associateBy { it.guid }
+            val sortedDrafts = result.episodes.sortedByDescending { it.pubDateMs }
+            val newGuids = if (existingId == null) {
+                sortedDrafts.take(3).mapNotNull { d -> d.guid.ifBlank { d.enclosureUrl }.ifBlank { null } }.toSet()
+            } else null
             for (draft in result.episodes) {
                 val guid = draft.guid.ifBlank { draft.enclosureUrl }
                 if (guid.isBlank()) continue
@@ -271,7 +276,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                     artworkUrl = draft.artworkUrl.ifBlank { prev?.artworkUrl.orEmpty() }.ifBlank { feed.artworkUrl },
                     chaptersUrl = draft.chaptersUrl.ifBlank { prev?.chaptersUrl.orEmpty() },
                     link = draft.link.ifBlank { prev?.link.orEmpty() },
-                    isNew = prev?.isNew ?: true,
+                    isNew = if (newGuids != null) guid in newGuids else (prev?.isNew ?: true),
                     playedAtMs = prev?.playedAtMs ?: 0L,
                     playPositionMs = prev?.playPositionMs ?: 0L,
                     downloaded = prev?.downloaded ?: false,
@@ -552,9 +557,14 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         }
     }
 
-    fun deletePodcastFeed(feedId: String) {
+    fun deletePodcastFeed(feedId: String, deleteFiles: Boolean = false) {
         scopeLaunch {
-            // Conserva los ficheros descargados en LOCAL (solo borra suscripción y episodios).
+            if (deleteFiles) {
+                // Borra también los ficheros descargados del canal.
+                val eps = config.dao.getPodcastEpisodesOf(feedId)
+                for (ep in eps) if (ep.downloaded) downloads.deletePodcastEpisodeFile(ep)
+            }
+            // Si es false: conserva los ficheros en LOCAL (solo borra suscripción y episodios).
             config.dao.deletePodcastEpisodesOf(feedId)
             config.dao.deletePodcastFeed(feedId)
             if (podcastSelectedFeedId == feedId) podcastSelectedFeedId = podcastFeeds.firstOrNull { it.id != feedId }?.id.orEmpty()

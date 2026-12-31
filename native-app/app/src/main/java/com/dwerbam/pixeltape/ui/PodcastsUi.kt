@@ -12,13 +12,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,7 +27,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.dwerbam.pixeltape.data.PodcastChapter
 import com.dwerbam.pixeltape.data.PodcastEpisodeEntity
 import com.dwerbam.pixeltape.data.PodcastFeedEntity
 import com.dwerbam.pixeltape.data.fmtSize
@@ -55,13 +50,59 @@ private fun fmtDurationSec(sec: Double): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, ss) else "%d:%02d".format(m, ss)
 }
 
+/** Combobox a todo ancho: etiqueta arriba, desplegable con la opción actual. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun <T> PixelComboBox(
+    label: String,
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier.padding(bottom = 8.dp)) {
+        Text(label, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(PixelPanel)
+                    .border(2.dp, PixelCyan)
+                    .clickable { expanded = true }
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(labelOf(selected), color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = PixelYellow)
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.background(PixelPanel).fillMaxWidth(0.92f)
+            ) {
+                for (opt in options) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                (if (opt == selected) "✓ " else "") + labelOf(opt),
+                                color = if (opt == selected) PixelYellow else Color(0xFFE8E6FF),
+                                fontFamily = FontFamily.Monospace, fontSize = 13.sp
+                            )
+                        },
+                        onClick = { onSelect(opt); expanded = false }
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun PodcastsScreen(vm: AppViewModel) {
-    val context = LocalContext.current
-    var feedMenuOpen by remember { mutableStateOf(false) }
-    var episodeMenuFor by remember { mutableStateOf<PodcastEpisodeEntity?>(null) }
-    var episodeMenuExpanded by remember { mutableStateOf(false) }
     var coverBitmaps by remember { mutableStateOf<Map<String, androidx.compose.ui.graphics.ImageBitmap?>>(emptyMap()) }
+    var deleteConfirmFor by remember { mutableStateOf<PodcastFeedEntity?>(null) }
 
     fun loadCover(key: String, url: String) {
         if (url.isBlank() || coverBitmaps.containsKey(key)) return
@@ -80,182 +121,140 @@ fun PodcastsScreen(vm: AppViewModel) {
         }
     }
 
+    val channelOpen = vm.podcastSelectedFeedId.isNotBlank() && vm.podcastFeeds.isNotEmpty()
     val selectedFeed = vm.podcastFeeds.firstOrNull { it.id == vm.podcastSelectedFeedId }
-        ?: vm.podcastFeeds.firstOrNull()
-    val episodes = remember(vm.podcastEpisodesByFeed, vm.podcastSelectedFeedId, vm.podcastEpisodesFilter, selectedFeed?.id) {
-        val fid = selectedFeed?.id.orEmpty()
-        if (fid.isBlank()) emptyList() else vm.podcastEpisodesFor(fid)
-    }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        state = vm.podcastsListState,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        contentPadding = PaddingValues(10.dp)
-    ) {
-        item(key = "podcasts:header") {
-            Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
-                if (vm.podcastFeeds.isEmpty() && !vm.podcastSearchOpen && !vm.podcastShowAddFeed) {
-                    Text(vm.strings.s_podcastNoFeeds, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
-                }
-                // Selector de canal
-                if (vm.podcastFeeds.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp)) {
-                        for (feed in vm.podcastFeeds) {
-                            val selected = feed.id == selectedFeed?.id
-                            PixelButton(
-                                feed.title.ifBlank { feed.feedUrl },
-                                { vm.podcastSelectedFeedId = feed.id },
-                                Modifier.padding(end = 6.dp),
-                                color = if (selected) PixelYellow else PixelCyan,
-                                fontSize = 11
+    if (channelOpen && selectedFeed != null) {
+        PodcastChannelScreen(vm, selectedFeed, coverBitmaps, { k, u -> loadCover(k, u) }) {
+            deleteConfirmFor = selectedFeed
+        }
+    } else {
+        // Lista de canales
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = vm.podcastsListState,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            contentPadding = PaddingValues(10.dp)
+        ) {
+            item(key = "podcasts:channels-header") {
+                Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
+                    if (vm.podcastFeeds.isEmpty() && !vm.podcastSearchOpen) {
+                        Text(vm.strings.s_podcastNoFeeds, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    if (vm.podcastFeeds.isNotEmpty()) {
+                        Text(vm.strings.s_podcastTapChannel, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(bottom = 6.dp))
+                    }
+                    if (vm.podcastSearchOpen) {
+                        Text(vm.strings.s_podcastSearchHint, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(bottom = 6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = vm.podcastSearchQuery,
+                                onValueChange = { vm.podcastSearchQuery = it },
+                                placeholder = { Text(vm.strings.s_podcastSearch, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                             )
+                            PixelButton("🔎", { vm.searchPodcastsDirectory() }, Modifier.height(48.dp), color = PixelYellow)
+                        }
+                        if (vm.podcastSearchLoading) {
+                            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(16.dp), color = PixelYellow, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(vm.strings.s_loading, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
-                if (selectedFeed != null) {
-                    PixelFrame(Modifier.fillMaxWidth().padding(bottom = 8.dp), border = PixelCyan) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val art = selectedFeed.artworkUrl
-                            if (art.isNotBlank()) {
-                                LaunchedEffect(selectedFeed.id, art) { loadCover("feed:" + selectedFeed.id, art) }
-                                val bmp = coverBitmaps["feed:" + selectedFeed.id]
+            }
+            items(vm.podcastFeeds, key = { "feed:${it.id}" }) { feed ->
+                var feedMenu by remember(feed.id) { mutableStateOf(false) }
+                Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(vertical = 3.dp)) {
+                    PixelFrame(Modifier.fillMaxWidth(), border = PixelCyan) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { vm.podcastSelectedFeedId = feed.id },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (feed.artworkUrl.isNotBlank()) {
+                                LaunchedEffect(feed.id, feed.artworkUrl) { loadCover("feed:" + feed.id, feed.artworkUrl) }
+                                val bmp = coverBitmaps["feed:" + feed.id]
                                 if (bmp != null) {
                                     CoverImage(bmp, vm.strings.s_cover, Modifier.size(56.dp).border(2.dp, PixelCyan))
                                     Spacer(Modifier.width(10.dp))
                                 }
                             }
                             Column(Modifier.weight(1f)) {
-                                Text(selectedFeed.title.ifBlank { selectedFeed.feedUrl }, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (selectedFeed.author.isNotBlank()) Text(selectedFeed.author, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val eps = vm.podcastEpisodesByFeed[selectedFeed.id].orEmpty()
+                                Text(feed.title.ifBlank { feed.feedUrl }, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (feed.author.isNotBlank()) Text(feed.author, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val eps = vm.podcastEpisodesByFeed[feed.id].orEmpty()
                                 val newCount = eps.count { it.isNew }
                                 Text(
                                     "${eps.size} ${vm.strings.s_podcastEpisodeCount}" + if (newCount > 0) " · $newCount ${vm.strings.s_podcastNew}" else "",
                                     color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp
                                 )
-                                if (selectedFeed.description.isNotBlank()) {
-                                    Text(selectedFeed.description, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                                }
                             }
                             Box {
-                                IconButton(onClick = { feedMenuOpen = true }, modifier = Modifier.size(36.dp)) {
+                                IconButton(onClick = { feedMenu = true }, modifier = Modifier.size(36.dp)) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
                                 }
-                                DropdownMenu(expanded = feedMenuOpen, onDismissRequest = { feedMenuOpen = false }, modifier = Modifier.background(PixelPanel)) {
+                                DropdownMenu(expanded = feedMenu, onDismissRequest = { feedMenu = false }, modifier = Modifier.background(PixelPanel)) {
                                     DropdownMenuItem(
                                         text = { Text(vm.strings.s_podcastEffects, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
-                                        onClick = { feedMenuOpen = false; vm.podcastEffectsFeed = selectedFeed }
+                                        onClick = { feedMenu = false; vm.podcastEffectsFeed = feed }
                                     )
                                     DropdownMenuItem(
                                         text = { Text(vm.strings.s_podcastRefresh, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
-                                        onClick = { feedMenuOpen = false; vm.scopeLaunch { vm.refreshPodcastFeed(selectedFeed.id) } }
+                                        onClick = { feedMenu = false; vm.scopeLaunch { vm.refreshPodcastFeed(feed.id) } }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("🗑 " + vm.strings.s_podcastDeleteFeed, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
-                                        onClick = { feedMenuOpen = false; vm.deletePodcastFeed(selectedFeed.id) }
+                                        onClick = { feedMenu = false; deleteConfirmFor = feed }
                                     )
                                 }
                             }
                         }
                     }
-                    // Filtros de episodios
-                    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                        val labels = mapOf(
-                            "ALL" to vm.strings.s_filterAll,
-                            "NEW" to vm.strings.s_podcastNew,
-                            "UNPLAYED" to ("— " + vm.strings.s_podcastPlayed),
-                            "DOWNLOADED" to vm.strings.s_podcastDownloaded
-                        )
-                        for ((k, label) in labels) {
-                            PixelButton(
-                                label,
-                                { vm.podcastEpisodesFilter = k },
-                                Modifier.weight(1f).padding(end = 4.dp),
-                                color = if (vm.podcastEpisodesFilter == k) PixelYellow else PixelCyan,
-                                fontSize = 10
-                            )
-                        }
-                    }
-                }
-                if (vm.podcastSearchOpen) {
-                    Text(vm.strings.s_podcastSearchHint, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.padding(bottom = 6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = vm.podcastSearchQuery,
-                            onValueChange = { vm.podcastSearchQuery = it },
-                            placeholder = { Text(vm.strings.s_podcastSearch, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).padding(end = 6.dp),
-                            textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                        )
-                        PixelButton("🔎", { vm.searchPodcastsDirectory() }, Modifier.height(48.dp), color = PixelYellow)
-                    }
-                    if (vm.podcastSearchLoading) {
-                        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(16.dp), color = PixelYellow, strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(vm.strings.s_loading, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                        }
-                    }
                 }
             }
-        }
-
-        if (vm.podcastSearchOpen && vm.podcastSearchResults.isNotEmpty()) {
-            items(vm.podcastSearchResults, key = { "search:${it.feedUrl}" }) { r ->
-                Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(vertical = 3.dp)) {
-                    PixelFrame(Modifier.fillMaxWidth(), border = PixelCyan) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (r.artworkUrl.isNotBlank()) {
-                                LaunchedEffect(r.feedUrl) { loadCover("search:" + r.feedUrl, r.artworkUrl) }
-                                val bmp = coverBitmaps["search:" + r.feedUrl]
-                                if (bmp != null) {
-                                    CoverImage(bmp, vm.strings.s_cover, Modifier.size(52.dp).border(2.dp, PixelCyan))
-                                    Spacer(Modifier.width(10.dp))
+            if (vm.podcastSearchOpen && vm.podcastSearchResults.isNotEmpty()) {
+                items(vm.podcastSearchResults, key = { "search:${it.feedUrl}" }) { r ->
+                    Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(vertical = 3.dp)) {
+                        PixelFrame(Modifier.fillMaxWidth(), border = PixelCyan) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (r.artworkUrl.isNotBlank()) {
+                                    LaunchedEffect(r.feedUrl) { loadCover("search:" + r.feedUrl, r.artworkUrl) }
+                                    val bmp = coverBitmaps["search:" + r.feedUrl]
+                                    if (bmp != null) {
+                                        CoverImage(bmp, vm.strings.s_cover, Modifier.size(52.dp).border(2.dp, PixelCyan))
+                                        Spacer(Modifier.width(10.dp))
+                                    }
                                 }
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(r.title, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    listOfNotNull(r.author.ifBlank { null }, r.genre.ifBlank { null }, if (r.episodeCountApprox > 0) "${r.episodeCountApprox} ${vm.strings.s_podcastEpisodeCount}" else null, r.source.uppercase()).joinToString(" · "),
-                                    color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                Column(Modifier.weight(1f)) {
+                                    Text(r.title, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        listOfNotNull(r.author.ifBlank { null }, r.genre.ifBlank { null }, if (r.episodeCountApprox > 0) "${r.episodeCountApprox} ${vm.strings.s_podcastEpisodeCount}" else null, r.source.uppercase()).joinToString(" · "),
+                                        color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(r.feedUrl, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                val subscribed = vm.isPodcastSubscribed(r.feedUrl)
+                                PixelButton(
+                                    if (subscribed) "✓" else vm.strings.s_podcastSubscribe,
+                                    { if (!subscribed) vm.scopeLaunch { vm.subscribePodcastByUrl(r.feedUrl) } },
+                                    Modifier.padding(start = 6.dp),
+                                    color = if (subscribed) PixelGreen else PixelYellow,
+                                    fontSize = 11
                                 )
-                                Text(r.feedUrl, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            val subscribed = vm.isPodcastSubscribed(r.feedUrl)
-                            PixelButton(
-                                if (subscribed) "✓" else vm.strings.s_podcastSubscribe,
-                                {
-                                    if (!subscribed) vm.scopeLaunch { vm.subscribePodcastByUrl(r.feedUrl) }
-                                },
-                                Modifier.padding(start = 6.dp),
-                                color = if (subscribed) PixelGreen else PixelYellow,
-                                fontSize = 11
-                            )
                         }
                     }
                 }
             }
-        }
-
-        if (selectedFeed != null) {
-            if (episodes.isEmpty()) {
-                item(key = "podcasts:empty") {
-                    Text(vm.strings.s_empty, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
+            item(key = "podcasts:add") {
+                Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(top = 10.dp)) {
+                    PixelButton(vm.strings.s_podcastAddFeed, { vm.podcastShowAddFeed = true }, Modifier.fillMaxWidth(), color = PixelYellow)
+                    PixelButton(vm.strings.s_podcastSearch, { vm.podcastSearchOpen = true }, Modifier.fillMaxWidth().padding(top = 6.dp), color = PixelCyan)
                 }
-            } else {
-                items(episodes, key = { "ep:${it.episodeKey}" }) { ep ->
-                    PodcastEpisodeRow(vm, ep, selectedFeed, onMenu = {
-                        episodeMenuFor = ep; episodeMenuExpanded = true
-                    })
-                }
-            }
-        }
-        item(key = "podcasts:add") {
-            Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(top = 10.dp)) {
-                PixelButton(vm.strings.s_podcastAddFeed, { vm.podcastShowAddFeed = true }, Modifier.fillMaxWidth(), color = PixelYellow)
-                PixelButton(vm.strings.s_podcastSearch, { vm.podcastSearchOpen = true }, Modifier.fillMaxWidth().padding(top = 6.dp), color = PixelCyan)
             }
         }
     }
@@ -298,46 +297,133 @@ fun PodcastsScreen(vm: AppViewModel) {
         PodcastEffectsDialog(vm, feed) { vm.podcastEffectsFeed = null }
     }
 
-    episodeMenuFor?.let { ep ->
+    deleteConfirmFor?.let { feed ->
         AlertDialog(
-            onDismissRequest = { episodeMenuExpanded = false; episodeMenuFor = null },
+            onDismissRequest = { deleteConfirmFor = null },
             containerColor = PixelPanel,
-            title = { Text(ep.title.ifBlank { ep.guid }, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            title = { Text(feed.title.ifBlank { feed.feedUrl }, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
-                    PixelButton(vm.strings.s_playNow, {
-                        episodeMenuExpanded = false; vm.playPodcastEpisode(ep); episodeMenuFor = null
-                    }, Modifier.fillMaxWidth().padding(bottom = 6.dp))
-                    PixelButton(vm.strings.s_save, {
-                        episodeMenuExpanded = false
-                        vm.scopeLaunch { vm.downloads.enqueuePodcastEpisode(ep) }
-                        episodeMenuFor = null
-                    }, Modifier.fillMaxWidth().padding(bottom = 6.dp), color = PixelCyan)
-                    PixelButton(vm.strings.s_podcastMarkPlayed, {
-                        episodeMenuExpanded = false; vm.markPodcastPlayed(ep); episodeMenuFor = null
-                    }, Modifier.fillMaxWidth().padding(bottom = 6.dp), color = PixelCyan)
-                    if (ep.downloaded) {
-                        PixelButton(vm.strings.s_delete, {
-                            episodeMenuExpanded = false
-                            vm.scopeLaunch { vm.downloads.deletePodcastEpisodeFile(ep) }
-                            episodeMenuFor = null
-                        }, Modifier.fillMaxWidth(), color = PixelMagenta)
-                    }
+                    PixelButton(vm.strings.s_podcastDeleteKeepFiles, {
+                        deleteConfirmFor = null
+                        vm.deletePodcastFeed(feed.id, deleteFiles = false)
+                    }, Modifier.fillMaxWidth().padding(bottom = 6.dp), color = PixelCyan, fontSize = 11)
+                    PixelButton(vm.strings.s_podcastDeleteWithFiles, {
+                        deleteConfirmFor = null
+                        vm.deletePodcastFeed(feed.id, deleteFiles = true)
+                    }, Modifier.fillMaxWidth(), color = PixelMagenta, fontSize = 11)
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { episodeMenuExpanded = false; episodeMenuFor = null }) {
-                    Text(vm.strings.s_close, color = PixelCyan, fontFamily = FontFamily.Monospace)
+                TextButton(onClick = { deleteConfirmFor = null }) {
+                    Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace)
                 }
             }
         )
     }
 }
 
+/** Pantalla propia de cada canal: cabecera, efectos, filtros y episodios. */
+@Composable
+fun PodcastChannelScreen(
+    vm: AppViewModel,
+    feed: PodcastFeedEntity,
+    coverBitmaps: Map<String, androidx.compose.ui.graphics.ImageBitmap?>,
+    loadCover: (String, String) -> Unit,
+    onDeleteFeed: () -> Unit
+) {
+    var feedMenuOpen by remember(feed.id) { mutableStateOf(false) }
+    val episodes = remember(vm.podcastEpisodesByFeed, feed.id, vm.podcastEpisodesFilter) {
+        vm.podcastEpisodesFor(feed.id)
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(10.dp)
+    ) {
+        item(key = "channel:header:${feed.id}") {
+            Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
+                PixelButton(vm.strings.s_podcastBackChannels, { vm.podcastSelectedFeedId = "" }, Modifier.padding(bottom = 8.dp), color = PixelCyan, fontSize = 11)
+                PixelFrame(Modifier.fillMaxWidth().padding(bottom = 8.dp), border = PixelCyan) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (feed.artworkUrl.isNotBlank()) {
+                            LaunchedEffect(feed.id, feed.artworkUrl) { loadCover("feed:" + feed.id, feed.artworkUrl) }
+                            val bmp = coverBitmaps["feed:" + feed.id]
+                            if (bmp != null) {
+                                CoverImage(bmp, vm.strings.s_cover, Modifier.size(64.dp).border(2.dp, PixelCyan))
+                                Spacer(Modifier.width(10.dp))
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(feed.title.ifBlank { feed.feedUrl }, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (feed.author.isNotBlank()) Text(feed.author, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val eps = vm.podcastEpisodesByFeed[feed.id].orEmpty()
+                            val newCount = eps.count { it.isNew }
+                            Text(
+                                "${eps.size} ${vm.strings.s_podcastEpisodeCount}" + if (newCount > 0) " · $newCount ${vm.strings.s_podcastNew}" else "",
+                                color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp
+                            )
+                            if (feed.description.isNotBlank()) {
+                                Text(feed.description, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = { feedMenuOpen = true }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = vm.strings.s_moreActions, tint = PixelMuted)
+                            }
+                            DropdownMenu(expanded = feedMenuOpen, onDismissRequest = { feedMenuOpen = false }, modifier = Modifier.background(PixelPanel)) {
+                                DropdownMenuItem(
+                                    text = { Text(vm.strings.s_podcastEffects, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                    onClick = { feedMenuOpen = false; vm.podcastEffectsFeed = feed }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(vm.strings.s_podcastRefresh, color = Color(0xFFE8E6FF), fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                    onClick = { feedMenuOpen = false; vm.scopeLaunch { vm.refreshPodcastFeed(feed.id) } }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("🗑 " + vm.strings.s_podcastDeleteFeed, color = PixelMagenta, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                                    onClick = { feedMenuOpen = false; onDeleteFeed() }
+                                )
+                            }
+                        }
+                    }
+                }
+                PixelButton(vm.strings.s_podcastOpenEffects, { vm.podcastEffectsFeed = feed }, Modifier.fillMaxWidth().padding(bottom = 8.dp), color = PixelYellow, fontSize = 12)
+                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                    val labels = mapOf(
+                        "ALL" to vm.strings.s_filterAll,
+                        "NEW" to vm.strings.s_podcastNew,
+                        "UNPLAYED" to ("— " + vm.strings.s_podcastPlayed),
+                        "DOWNLOADED" to vm.strings.s_podcastDownloaded
+                    )
+                    for ((k, label) in labels) {
+                        PixelButton(
+                            label,
+                            { vm.podcastEpisodesFilter = k },
+                            Modifier.weight(1f).padding(end = 4.dp),
+                            color = if (vm.podcastEpisodesFilter == k) PixelYellow else PixelCyan,
+                            fontSize = 10
+                        )
+                    }
+                }
+            }
+        }
+        if (episodes.isEmpty()) {
+            item(key = "channel:empty:${feed.id}") {
+                Text(vm.strings.s_empty, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
+            }
+        } else {
+            items(episodes, key = { "ep:${it.episodeKey}" }) { ep ->
+                PodcastEpisodeRow(vm, ep, feed)
+            }
+        }
+    }
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun PodcastEpisodeRow(vm: AppViewModel, ep: PodcastEpisodeEntity, feed: PodcastFeedEntity, onMenu: () -> Unit) {
+fun PodcastEpisodeRow(vm: AppViewModel, ep: PodcastEpisodeEntity, feed: PodcastFeedEntity) {
     var menu by remember(ep.episodeKey) { mutableStateOf(false) }
     Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 2.dp)) {
         Row(
@@ -413,60 +499,53 @@ fun PodcastEpisodeRow(vm: AppViewModel, ep: PodcastEpisodeEntity, feed: PodcastF
     }
 }
 
+/** Diálogo de efectos por canal: comboboxes a todo ancho; OK guarda y cierra. */
 @Composable
 fun PodcastEffectsDialog(vm: AppViewModel, feed: PodcastFeedEntity, onDismiss: () -> Unit) {
     val initial = remember(feed.id) { PodcastEffects.fromJson(feed.effectsJson) }
     var speed by remember(feed.id) { mutableFloatStateOf(initial.speed) }
     var trim by remember(feed.id) { mutableStateOf(initial.trimSilence) }
     var boost by remember(feed.id) { mutableFloatStateOf(initial.volumeBoostDb) }
-    var skipIntroText by remember(feed.id) { mutableStateOf(initial.skipIntroSec.toString()) }
-    var skipOutroText by remember(feed.id) { mutableStateOf(initial.skipOutroSec.toString()) }
+    var skipIntro by remember(feed.id) { mutableIntStateOf(initial.skipIntroSec) }
+    var skipOutro by remember(feed.id) { mutableIntStateOf(initial.skipOutroSec) }
     var autoDeletePlayed by remember(feed.id) { mutableStateOf(initial.autoDeletePlayed) }
-    var autoDeleteDaysText by remember(feed.id) { mutableStateOf(initial.autoDeleteAfterDays.toString()) }
+    var autoDeleteDays by remember(feed.id) { mutableIntStateOf(initial.autoDeleteAfterDays) }
     var autoDownload by remember(feed.id) { mutableStateOf(initial.autoDownload) }
-    var keepMaxText by remember(feed.id) { mutableStateOf(initial.keepMaxEpisodes.toString()) }
+    var keepMax by remember(feed.id) { mutableIntStateOf(initial.keepMaxEpisodes) }
     var wifiOnly by remember(feed.id) { mutableStateOf(initial.wifiOnly) }
-    var limitGbText by remember(feed.id) { mutableStateOf(if (initial.downloadLimitGb == 0.0) "0" else initial.downloadLimitGb.toString()) }
+    var limitGb by remember(feed.id) { mutableDoubleStateOf(initial.downloadLimitGb) }
 
-    fun save() {
+    fun saveAndClose() {
         val effects = PodcastEffects(
             speed = speed.coerceIn(0.5f, 3f),
             trimSilence = trim,
             volumeBoostDb = boost.coerceIn(-12f, 6f),
-            skipIntroSec = skipIntroText.toIntOrNull() ?: 0,
-            skipOutroSec = skipOutroText.toIntOrNull() ?: 0,
+            skipIntroSec = skipIntro.coerceAtLeast(0),
+            skipOutroSec = skipOutro.coerceAtLeast(0),
             autoDeletePlayed = autoDeletePlayed,
-            autoDeleteAfterDays = autoDeleteDaysText.toIntOrNull() ?: 0,
+            autoDeleteAfterDays = autoDeleteDays.coerceAtLeast(0),
             autoDownload = autoDownload,
-            keepMaxEpisodes = keepMaxText.toIntOrNull() ?: 0,
+            keepMaxEpisodes = keepMax.coerceAtLeast(0),
             wifiOnly = wifiOnly,
-            downloadLimitGb = limitGbText.toDoubleOrNull() ?: 0.0
+            downloadLimitGb = limitGb.coerceAtLeast(0.0)
         )
         vm.savePodcastEffects(feed.id, effects)
         onDismiss()
     }
 
     @Composable
-    fun ChoiceRow(label: String, options: List<Pair<Float, String>>, selected: Float, set: (Float) -> Unit) {
-        Column(Modifier.padding(bottom = 6.dp)) {
-            Text(label, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                for ((v, l) in options) {
-                    PixelButton(l, { set(v) }, Modifier.padding(end = 4.dp), color = if (kotlin.math.abs(selected - v) < 0.001f) PixelYellow else PixelCyan, fontSize = 11)
-                }
-            }
-        }
-    }
-
-    @Composable
-    fun NumberField(label: String, value: String, set: (String) -> Unit) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
-            Text(label, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.weight(1f))
-            OutlinedTextField(
-                value = value, onValueChange = set, singleLine = true,
-                modifier = Modifier.width(110.dp),
-                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    fun ToggleRow(label: String, checked: Boolean, set: (Boolean) -> Unit) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+            Text(label, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(
+                checked = checked,
+                onCheckedChange = set,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.Black,
+                    checkedTrackColor = PixelYellow,
+                    uncheckedThumbColor = PixelMuted,
+                    uncheckedTrackColor = Color(0xFF2B1260)
+                )
             )
         }
     }
@@ -477,38 +556,85 @@ fun PodcastEffectsDialog(vm: AppViewModel, feed: PodcastFeedEntity, onDismiss: (
         title = { Text(vm.strings.s_podcastEffects + ": " + feed.title.ifBlank { feed.feedUrl }, color = PixelYellow, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                ChoiceRow(vm.strings.s_podcastSpeed, listOf(0.5f to "0.5x", 0.8f to "0.8x", 1f to "1x", 1.2f to "1.2x", 1.5f to "1.5x", 2f to "2x", 2.5f to "2.5x", 3f to "3x"), speed) { speed = it }
-                Text(vm.strings.s_podcastTrim, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                Spacer(Modifier.height(4.dp))
-                Row(Modifier.padding(bottom = 6.dp)) {
-                    val trims = listOf("off" to vm.strings.s_podcastTrimOff, "soft" to vm.strings.s_podcastTrimSoft, "medium" to vm.strings.s_podcastTrimMedium, "aggressive" to vm.strings.s_podcastTrimAggressive)
-                    for ((v, l) in trims) {
-                        PixelButton(l, { trim = v }, Modifier.padding(end = 4.dp), color = if (trim == v) PixelYellow else PixelCyan, fontSize = 11)
-                    }
-                }
-                ChoiceRow(vm.strings.s_podcastBoost, listOf(-6f to "-6dB", -3f to "-3dB", 0f to "0dB", 3f to "+3dB", 6f to "+6dB"), boost) { boost = it }
-                NumberField(vm.strings.s_podcastSkipIntro, skipIntroText) { skipIntroText = it }
-                NumberField(vm.strings.s_podcastSkipOutro, skipOutroText) { skipOutroText = it }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
-                    Text(vm.strings.s_podcastAutoDeletePlayed, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                    Checkbox(checked = autoDeletePlayed, onCheckedChange = { autoDeletePlayed = it }, colors = CheckboxDefaults.colors(checkedColor = PixelYellow))
-                }
-                NumberField(vm.strings.s_podcastAutoDeleteDays, autoDeleteDaysText) { autoDeleteDaysText = it }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
-                    Text(vm.strings.s_podcastAutoDownload, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                    Checkbox(checked = autoDownload, onCheckedChange = { autoDownload = it }, colors = CheckboxDefaults.colors(checkedColor = PixelYellow))
-                }
-                NumberField(vm.strings.s_podcastKeepMax, keepMaxText) { keepMaxText = it }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
-                    Text(vm.strings.s_podcastWifiOnly, color = PixelCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                    Checkbox(checked = wifiOnly, onCheckedChange = { wifiOnly = it }, colors = CheckboxDefaults.colors(checkedColor = PixelYellow))
-                }
-                NumberField(vm.strings.s_podcastLimitGb, limitGbText) { limitGbText = it }
+                PixelComboBox(
+                    label = vm.strings.s_podcastSpeed,
+                    options = listOf(0.5f, 0.8f, 1f, 1.2f, 1.5f, 1.75f, 2f, 2.5f, 3f),
+                    selected = speed,
+                    labelOf = { v -> v.toString().trimEnd('0').trimEnd('.') + "x" },
+                    onSelect = { speed = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                PixelComboBox(
+                    label = vm.strings.s_podcastTrim,
+                    options = listOf("off", "soft", "medium", "aggressive"),
+                    selected = trim,
+                    labelOf = { v ->
+                        when (v) {
+                            "soft" -> vm.strings.s_podcastTrimSoft
+                            "medium" -> vm.strings.s_podcastTrimMedium
+                            "aggressive" -> vm.strings.s_podcastTrimAggressive
+                            else -> vm.strings.s_podcastTrimOff
+                        }
+                    },
+                    onSelect = { trim = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                PixelComboBox(
+                    label = vm.strings.s_podcastBoost,
+                    options = listOf(-12f, -6f, -3f, 0f, 3f, 6f),
+                    selected = boost,
+                    labelOf = { v -> (if (v > 0) "+" else "") + v.toString().trimEnd('0').trimEnd('.') + " dB" },
+                    onSelect = { boost = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                PixelComboBox(
+                    label = vm.strings.s_podcastSkipIntro,
+                    options = listOf(0, 5, 10, 15, 30, 60),
+                    selected = skipIntro,
+                    labelOf = { v -> if (v == 0) vm.strings.s_podcastTrimOff else "${v}s" },
+                    onSelect = { skipIntro = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                PixelComboBox(
+                    label = vm.strings.s_podcastSkipOutro,
+                    options = listOf(0, 5, 10, 15, 30, 60),
+                    selected = skipOutro,
+                    labelOf = { v -> if (v == 0) vm.strings.s_podcastTrimOff else "${v}s" },
+                    onSelect = { skipOutro = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                ToggleRow(vm.strings.s_podcastAutoDownload, autoDownload) { autoDownload = it }
+                ToggleRow(vm.strings.s_podcastWifiOnly, wifiOnly) { wifiOnly = it }
+                PixelComboBox(
+                    label = vm.strings.s_podcastKeepMax,
+                    options = listOf(0, 1, 3, 5, 10, 20, 50),
+                    selected = keepMax,
+                    labelOf = { v -> if (v == 0) vm.strings.s_podcastUnlimited else "$v" },
+                    onSelect = { keepMax = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                PixelComboBox(
+                    label = vm.strings.s_podcastLimitGb,
+                    options = listOf(0.0, 0.5, 1.0, 2.0, 5.0, 10.0),
+                    selected = limitGb,
+                    labelOf = { v -> if (v == 0.0) vm.strings.s_podcastUnlimited else "${v} GB" },
+                    onSelect = { limitGb = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                ToggleRow(vm.strings.s_podcastAutoDeletePlayed, autoDeletePlayed) { autoDeletePlayed = it }
+                PixelComboBox(
+                    label = vm.strings.s_podcastAutoDeleteDays,
+                    options = listOf(0, 1, 7, 30, 90, 180, 365),
+                    selected = autoDeleteDays,
+                    labelOf = { v -> if (v == 0) vm.strings.s_podcastTrimOff else when (v) { 1 -> "1d"; 7 -> "7d"; 30 -> "30d"; 90 -> "90d"; 180 -> "180d"; else -> "365d" } },
+                    onSelect = { autoDeleteDays = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Text(feed.feedUrl, color = PixelMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         },
         confirmButton = {
-            TextButton(onClick = { save() }) { Text("OK", color = PixelYellow, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
+            TextButton(onClick = { saveAndClose() }) { Text("OK", color = PixelYellow, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(vm.strings.s_cancelBtn, color = PixelMagenta, fontFamily = FontFamily.Monospace) }

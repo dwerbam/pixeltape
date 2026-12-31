@@ -220,6 +220,12 @@ class Strings(val lang: AppLang) {
     val s_podcastFeedError get() = pick(lang, "⚠ Could not load feed.", "⚠ No se pudo cargar el feed.", "⚠ Impossibile caricare il feed.", "⚠ Impossible de charger le flux.", "⚠ Feed konnte nicht geladen werden.", "⚠ Não foi possível carregar o feed.")
     val s_podcastNoAudio get() = pick(lang, "⚠ Episode has no audio enclosure.", "⚠ El episodio no tiene audio.", "⚠ Episodio senza audio.", "⚠ Épisode sans audio.", "⚠ Episode ohne Audio.", "⚠ Episódio sem áudio.")
     val s_podcastNowPlayingFeed get() = pick(lang, "Podcast effects", "Efectos del podcast", "Effetti podcast", "Effets du podcast", "Podcast-Effekte", "Efeitos do podcast")
+    val s_podcastBackChannels get() = pick(lang, "← Podcasts", "← Podcasts", "← Podcast", "← Podcasts", "← Podcasts", "← Podcasts")
+    val s_podcastTapChannel get() = pick(lang, "Tap a channel to open its episodes.", "Toca un canal para abrir sus episodios.", "Tocca un canale per aprire gli episodi.", "Touchez une chaîne pour ouvrir ses épisodes.", "Tippe auf einen Kanal für seine Episoden.", "Toque num canal para abrir os episódios.")
+    val s_podcastUnlimited get() = pick(lang, "Unlimited", "Sin límite", "Illimitato", "Illimité", "Unbegrenzt", "Ilimitado")
+    val s_podcastDeleteKeepFiles get() = pick(lang, "Delete subscription only (keep downloaded files)", "Borrar solo la suscripción (conservar descargados)", "Elimina solo l'iscrizione (mantiene scaricati)", "Supprimer l'abonnement seulement (fichiers conservés)", "Nur Abo löschen (Dateien behalten)", "Excluir só a subscrição (manter baixados)")
+    val s_podcastDeleteWithFiles get() = pick(lang, "Delete subscription and downloaded files", "Borrar suscripción y ficheros descargados", "Elimina iscrizione e file scaricati", "Supprimer l'abonnement et les fichiers téléchargés", "Abo und heruntergeladene Dateien löschen", "Excluir subscrição e ficheiros baixados")
+    val s_podcastOpenEffects get() = pick(lang, "🎧 Channel effects", "🎧 Efectos del canal", "🎧 Effetti del canale", "🎧 Effets de la chaîne", "🎧 Kanal-Effekte", "🎧 Efeitos do canal")
     val s_language get() = pick(lang, "LANGUAGE", "IDIOMA", "LINGUA", "LANGUE", "SPRACHE", "IDIOMA")
 
     val s_certTitle get() = pick(lang, "🔒 Unverified certificate", "🔒 Certificado no verificado", "🔒 Certificato non verificato", "🔒 Certificat non vérifié", "🔒 Nicht verifiziertes Zertifikat", "🔒 Certificado não verificado")

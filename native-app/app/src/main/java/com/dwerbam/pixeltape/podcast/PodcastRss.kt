@@ -48,11 +48,11 @@ data class PodcastEffects(
     val skipIntroSec: Int = 0,
     val skipOutroSec: Int = 0,
     val autoDeletePlayed: Boolean = false,
-    val autoDeleteAfterDays: Int = 0,         // 0 = desactivado
-    val autoDownload: Boolean = false,
-    val keepMaxEpisodes: Int = 0,             // 0 = sin límite
+    val autoDeleteAfterDays: Int = 30,        // por defecto: borrar escuchados a los 30 días (0 = desactivado)
+    val autoDownload: Boolean = true,         // por defecto: descargar novedades
+    val keepMaxEpisodes: Int = 5,             // por defecto: guardar los últimos 5 (0 = sin límite)
     val wifiOnly: Boolean = true,
-    val downloadLimitGb: Double = 0.0         // 0 = sin límite
+    val downloadLimitGb: Double = 1.0         // ~5 episodios de ~40-60 MB caben de sobra; 0 = sin límite
 ) {
     fun toJson(): String {
         val o = JSONObject()
@@ -82,11 +82,11 @@ data class PodcastEffects(
                     skipIntroSec = o.optInt("skipIntroSec", 0).coerceAtLeast(0),
                     skipOutroSec = o.optInt("skipOutroSec", 0).coerceAtLeast(0),
                     autoDeletePlayed = o.optInt("autoDeletePlayed", 0) == 1,
-                    autoDeleteAfterDays = o.optInt("autoDeleteAfterDays", 0).coerceAtLeast(0),
-                    autoDownload = o.optInt("autoDownload", 0) == 1,
-                    keepMaxEpisodes = o.optInt("keepMaxEpisodes", 0).coerceAtLeast(0),
+                    autoDeleteAfterDays = o.optInt("autoDeleteAfterDays", 30).coerceAtLeast(0),
+                    autoDownload = o.optInt("autoDownload", 1) == 1,
+                    keepMaxEpisodes = o.optInt("keepMaxEpisodes", 5).coerceAtLeast(0),
                     wifiOnly = o.optInt("wifiOnly", 1) == 1,
-                    downloadLimitGb = o.optDouble("downloadLimitGb", 0.0).coerceAtLeast(0.0)
+                    downloadLimitGb = o.optDouble("downloadLimitGb", 1.0).coerceAtLeast(0.0)
                 )
             } catch (_: Exception) { PodcastEffects() }
         }
