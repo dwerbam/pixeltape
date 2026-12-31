@@ -101,11 +101,11 @@ fun <T> PixelComboBox(
 
 @Composable
 fun PodcastsScreen(vm: AppViewModel) {
-    var coverBitmaps by remember { mutableStateOf<Map<String, androidx.compose.ui.graphics.ImageBitmap?>>(emptyMap()) }
+    // Portadas cacheadas en el ViewModel: no se re-descargan al cambiar de pestaña.
     var deleteConfirmFor by remember { mutableStateOf<PodcastFeedEntity?>(null) }
 
     fun loadCover(key: String, url: String) {
-        if (url.isBlank() || coverBitmaps.containsKey(key)) return
+        if (url.isBlank() || vm.podcastCoverCache.containsKey(key)) return
         vm.scopeLaunch {
             val bmp = runCatching {
                 val bytes = withContext(Dispatchers.IO) {
@@ -117,7 +117,7 @@ fun PodcastsScreen(vm: AppViewModel) {
                 }
                 if (bytes != null) decodeBitmap(bytes, 512) else null
             }.getOrNull()
-            coverBitmaps = coverBitmaps + (key to bmp)
+            vm.podcastCoverCache = vm.podcastCoverCache + (key to bmp)
         }
     }
 
@@ -135,7 +135,7 @@ fun PodcastsScreen(vm: AppViewModel) {
     }
 
     if (channelOpen && selectedFeed != null) {
-        PodcastChannelScreen(vm, selectedFeed, coverBitmaps, { k, u -> loadCover(k, u) }) {
+        PodcastChannelScreen(vm, selectedFeed, vm.podcastCoverCache, { k, u -> loadCover(k, u) }) {
             deleteConfirmFor = selectedFeed
         }
     } else if (vm.podcastSearchOpen) {
@@ -197,7 +197,7 @@ fun PodcastsScreen(vm: AppViewModel) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (r.artworkUrl.isNotBlank()) {
                                 LaunchedEffect(r.feedUrl) { loadCover("search:" + r.feedUrl, r.artworkUrl) }
-                                val bmp = coverBitmaps["search:" + r.feedUrl]
+                                val bmp = vm.podcastCoverCache["search:" + r.feedUrl]
                                 if (bmp != null) {
                                     CoverImage(bmp, vm.strings.s_cover, Modifier.size(52.dp).border(2.dp, PixelCyan))
                                     Spacer(Modifier.width(10.dp))
@@ -260,7 +260,7 @@ fun PodcastsScreen(vm: AppViewModel) {
                             }
                             if (channelArt.isNotBlank()) {
                                 LaunchedEffect(feed.id, channelArt) { loadCover("feed:" + feed.id, channelArt) }
-                                val bmp = coverBitmaps["feed:" + feed.id]
+                                val bmp = vm.podcastCoverCache["feed:" + feed.id]
                                 if (bmp != null) {
                                     CoverImage(bmp, vm.strings.s_cover, Modifier.size(56.dp).border(2.dp, PixelCyan))
                                     Spacer(Modifier.width(10.dp))
@@ -335,7 +335,7 @@ fun PodcastsScreen(vm: AppViewModel) {
                             vm = vm,
                             ep = ep,
                             feed = feed,
-                            coverBitmap = coverBitmaps["feed:" + feed.id],
+                            coverBitmap = vm.podcastCoverCache["feed:" + feed.id],
                             onCoverNeeded = { loadCover("feed:" + feed.id, feed.artworkUrl) },
                             showFeedTitle = true
                         )
@@ -439,9 +439,13 @@ fun PodcastChannelScreen(
                 PixelButton(vm.strings.s_podcastBackChannels, { vm.podcastSelectedFeedId = "" }, Modifier.padding(bottom = 8.dp), color = PixelCyan, fontSize = 11)
                 PixelFrame(Modifier.fillMaxWidth().padding(bottom = 8.dp), border = PixelCyan) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (feed.artworkUrl.isNotBlank()) {
-                            LaunchedEffect(feed.id, feed.artworkUrl) { loadCover("feed:" + feed.id, feed.artworkUrl) }
-                            val bmp = coverBitmaps["feed:" + feed.id]
+                        val headerArt = feed.artworkUrl.ifBlank {
+                            vm.podcastEpisodesByFeed[feed.id].orEmpty()
+                                .maxByOrNull { it.pubDateMs }?.artworkUrl.orEmpty()
+                        }
+                        if (headerArt.isNotBlank()) {
+                            LaunchedEffect(feed.id, headerArt) { loadCover("feed:" + feed.id, headerArt) }
+                            val bmp = vm.podcastCoverCache["feed:" + feed.id]
                             if (bmp != null) {
                                 CoverImage(bmp, vm.strings.s_cover, Modifier.size(64.dp).border(2.dp, PixelCyan))
                                 Spacer(Modifier.width(10.dp))

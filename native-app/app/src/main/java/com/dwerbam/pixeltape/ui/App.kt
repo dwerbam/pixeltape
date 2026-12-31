@@ -127,6 +127,8 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var podcastChapters by mutableStateOf<List<PodcastChapter>>(emptyList())
     var podcastChaptersKey by mutableStateOf("")
     var podcastEpisodesFilter by mutableStateOf("ALL") // ALL | NEW | UNPLAYED | DOWNLOADED
+    // Caché de portadas de podcast a nivel de pantalla de app (no se pierde al cambiar de tab).
+    var podcastCoverCache by mutableStateOf<Map<String, androidx.compose.ui.graphics.ImageBitmap?>>(emptyMap())
     private val podcastHttp = PodcastHttpClient()
     @Volatile private var lastPodcastProgressKey: String = ""
     @Volatile private var lastPodcastProgressAt: Long = 0L
@@ -362,9 +364,13 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     }
 
     fun refreshPodcastsOnOpen() {
-        // Al abrir la pestaña: refresco en segundo plano (ETag/Last-Modified si el feed los da).
+        // Al abrir la pestaña: refresco en segundo plano solo si el feed lleva >1h sin revisar.
+        // (Antes se refrescaban todos en cada entrada; con ETag además Room emitía y la UI parpadeaba.)
+        val now = System.currentTimeMillis()
+        val stale = podcastFeeds.filter { now - it.lastCheckedAt > 60L * 60 * 1000L }
+        if (stale.isEmpty()) return
         scopeLaunch {
-            podcastFeeds.forEach { refreshPodcastFeed(it.id) }
+            stale.forEach { refreshPodcastFeed(it.id) }
         }
     }
 
