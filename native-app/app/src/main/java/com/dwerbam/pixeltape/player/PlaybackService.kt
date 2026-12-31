@@ -48,13 +48,16 @@ data class PlaybackState(
     val subtitle: String = "",
     val audioLevel: Float = 0f,
     val visualizerReal: Boolean = false,
-    val accentArgb: Int = 0
+    val accentArgb: Int = 0,
+    val hasCover: Boolean = false
 )
 
 object PlayerState {
     val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
     fun publish(p: Player, title: String = _state.value.title, subtitle: String = _state.value.subtitle) {
+        val prev = _state.value
+        val trackChanged = title != prev.title || subtitle != prev.subtitle
         val next = PlaybackState(
             isPlaying = p.isPlaying,
             positionMs = if (p.duration > 0) p.currentPosition else 0L,
@@ -63,15 +66,21 @@ object PlayerState {
             currentIndex = p.currentMediaItemIndex,
             title = title,
             subtitle = subtitle,
-            audioLevel = _state.value.audioLevel,
-            visualizerReal = _state.value.visualizerReal,
-            accentArgb = _state.value.accentArgb
+            audioLevel = prev.audioLevel,
+            visualizerReal = prev.visualizerReal,
+            // Al cambiar de tema, la portada/acento anteriores ya no valen (PLAY los recarga).
+            accentArgb = if (trackChanged) 0 else prev.accentArgb,
+            hasCover = if (trackChanged) false else prev.hasCover
         )
-        if (next != _state.value) _state.value = next
+        if (next != prev) _state.value = next
     }
     fun publishAccent(argb: Int) {
         if (argb == 0 || _state.value.accentArgb == argb) return
         _state.value = _state.value.copy(accentArgb = argb)
+    }
+    fun publishHasCover(has: Boolean) {
+        if (_state.value.hasCover == has) return
+        _state.value = _state.value.copy(hasCover = has)
     }
     fun publishLevel(level: Float, real: Boolean = true) {
         val next = _state.value.copy(

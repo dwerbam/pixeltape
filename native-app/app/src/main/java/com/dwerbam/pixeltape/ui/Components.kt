@@ -13,7 +13,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -230,7 +235,8 @@ fun CassetteView(
     playing: Boolean,
     progress: Float,
     albumKey: String = title,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cover: androidx.compose.ui.graphics.ImageBitmap? = null
 ) {
     val identity = remember(albumKey) { cassetteIdentityFor(albumKey) }
     var angleL by remember(albumKey) { mutableFloatStateOf(0f) }
@@ -250,23 +256,64 @@ fun CassetteView(
     }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.widthIn(max = 520.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxWidth().aspectRatio(318f / 190f)) {
+            Canvas(Modifier.fillMaxWidth().aspectRatio(300f / 210f)) {
                 val w = size.width; val h = size.height
-                val ox = -6f; val oy = 24f
-                val vw = 318f; val vh = 190f
+                // Cassette estándar: 100,4 x 63,8 mm -> cuerpo 288x184 (1,565:1), lienzo 300x210 con aire para la sombra.
+                val vw = 300f; val vh = 210f
                 val sx = w / vw; val sy = h / vh
-                fun X(v: Float): Float = (v - ox) * sx
-                fun Y(v: Float): Float = (v - oy) * sy
-                drawRect(Color.Black.copy(alpha = 0.55f), Offset(X(10f), Y(38f)), androidx.compose.ui.geometry.Size(X(300f), Y(174f)))
+                fun X(v: Float): Float = v * sx
+                fun Y(v: Float): Float = v * sy
+                fun S(v: Float): Float = v * sx
+                // Silueta exterior = rectángulo completo con las 4 esquinas redondeadas (como la carcasa real);
+                // el perfil escalonado de abajo es un detalle interior, no el contorno.
+                val shellPath = Path().apply {
+                    val r = S(10f)
+                    moveTo(X(6f) + r, Y(12f))
+                    lineTo(X(294f) - r, Y(12f)); quadraticBezierTo(X(294f), Y(12f), X(294f), Y(12f) + r)
+                    lineTo(X(294f), Y(196f) - r); quadraticBezierTo(X(294f), Y(196f), X(294f) - r, Y(196f))
+                    lineTo(X(6f) + r, Y(196f)); quadraticBezierTo(X(6f), Y(196f), X(6f), Y(196f) - r)
+                    lineTo(X(6f), Y(12f) + r); quadraticBezierTo(X(6f), Y(12f), X(6f) + r, Y(12f)); close()
+                }
+                val shadowPath = Path().apply {
+                    val r = S(10f)
+                    moveTo(X(12f) + r, Y(18f))
+                    lineTo(X(300f) - r, Y(18f)); quadraticBezierTo(X(300f), Y(18f), X(300f), Y(18f) + r)
+                    lineTo(X(300f), Y(202f) - r); quadraticBezierTo(X(300f), Y(202f), X(300f) - r, Y(202f))
+                    lineTo(X(12f) + r, Y(202f)); quadraticBezierTo(X(12f), Y(202f), X(12f), Y(202f) - r)
+                    lineTo(X(12f), Y(18f) + r); quadraticBezierTo(X(12f), Y(18f), X(12f) + r, Y(18f)); close()
+                }
+                // Sombra dura desplazada (pixel), contenida en el lienzo.
+                drawPath(shadowPath, Color.Black.copy(alpha = 0.55f))
                 val gradSteps = 12
-                for (i in 0 until gradSteps) {
-                    val t = i.toFloat() / gradSteps
-                    val col = Color(
-                        red = identity.shell.red + (identity.shellDark.red - identity.shell.red) * t,
-                        green = identity.shell.green + (identity.shellDark.green - identity.shell.green) * t,
-                        blue = identity.shell.blue + (identity.shellDark.blue - identity.shell.blue) * t
-                    )
-                    drawRect(col, Offset(X(2f), Y(30f) + (Y(174f) / gradSteps) * i), androidx.compose.ui.geometry.Size(X(300f), Y(174f) / gradSteps + 1f))
+                clipPath(shellPath) {
+                    for (i in 0 until gradSteps) {
+                        val t = i.toFloat() / gradSteps
+                        val col = Color(
+                            red = identity.shell.red + (identity.shellDark.red - identity.shell.red) * t,
+                            green = identity.shell.green + (identity.shellDark.green - identity.shell.green) * t,
+                            blue = identity.shell.blue + (identity.shellDark.blue - identity.shell.blue) * t
+                        )
+                        drawRect(col, Offset(X(6f), Y(12f) + (Y(184f) / gradSteps) * i), androidx.compose.ui.geometry.Size(X(288f), Y(184f) / gradSteps + 1f))
+                    }
+                    // Serigrafía: la portada recortada a la silueta, con velo oscuro para legibilidad.
+                    if (cover != null) {
+                        val shellLeft = X(6f); val shellTop = Y(12f)
+                        val shellW = X(288f); val shellH = Y(184f)
+                        val coverScale = maxOf(shellW / cover.width.toFloat(), shellH / cover.height.toFloat())
+                        val coverSrcW = (shellW / coverScale).toInt().coerceIn(1, cover.width)
+                        val coverSrcH = (shellH / coverScale).toInt().coerceIn(1, cover.height)
+                        val coverSrcX = ((cover.width - coverSrcW) / 2).coerceAtLeast(0)
+                        val coverSrcY = ((cover.height - coverSrcH) / 2).coerceAtLeast(0)
+                        drawImage(
+                            image = cover,
+                            srcOffset = androidx.compose.ui.unit.IntOffset(coverSrcX, coverSrcY),
+                            srcSize = IntSize(coverSrcW, coverSrcH),
+                            dstOffset = androidx.compose.ui.unit.IntOffset(shellLeft.toInt(), shellTop.toInt()),
+                            dstSize = IntSize(shellW.toInt().coerceAtLeast(1), shellH.toInt().coerceAtLeast(1)),
+                            alpha = 0.92f
+                        )
+                        drawRect(Color(0xFF0B0218).copy(alpha = 0.42f), Offset(X(6f), Y(12f)), androidx.compose.ui.geometry.Size(X(288f), Y(184f)))
+                    }
                 }
                 for (sp in identity.spots) {
                     drawCircle(
@@ -274,18 +321,26 @@ fun CassetteView(
                         sp.r * sx, Offset(X(sp.x), Y(sp.y))
                     )
                 }
-                drawRect(identity.accent, Offset(X(2f), Y(30f)), androidx.compose.ui.geometry.Size(X(300f), Y(174f)), style = Stroke(3f))
-                drawRect(identity.accent.copy(alpha = 0.35f), Offset(X(10f), Y(38f)), androidx.compose.ui.geometry.Size(X(284f), Y(158f)), style = Stroke(1.5f))
-                drawRect(Color(0xFF0D071F), Offset(X(34f), Y(62f)), androidx.compose.ui.geometry.Size(X(244f), Y(98f)))
+                // Contorno exterior único: rectángulo completo con las 4 esquinas redondeadas.
+                drawPath(shellPath, identity.accent, style = Stroke(width = S(3f)))
+                drawRect(identity.accent.copy(alpha = 0.35f), Offset(X(14f), Y(20f)), androidx.compose.ui.geometry.Size(X(272f), Y(152f)), style = Stroke(1.5f))
+                // Detalle interior inferior (trampilla escalonada de la carcasa real), línea fina.
+                val bottomDetail = Path().apply {
+                    moveTo(X(44f), Y(172f))
+                    lineTo(X(52f), Y(184f)); lineTo(X(96f), Y(184f)); lineTo(X(104f), Y(190f))
+                    lineTo(X(196f), Y(190f)); lineTo(X(204f), Y(184f)); lineTo(X(248f), Y(184f)); lineTo(X(256f), Y(172f))
+                }
+                drawPath(bottomDetail, identity.accent.copy(alpha = 0.6f), style = Stroke(width = S(1.5f)))
                 val prog = progress.coerceIn(0f, 1f)
-                val rL = (13f + 31f * (1f - prog)) * sx
-                val rR = (13f + 31f * prog) * sx
-                val cL = Offset(X(102f), Y(111f))
-                val cR = Offset(X(210f), Y(111f))
+                // Packs contenidos: radio máx. 29 (centro y=108, ventana 56..148 -> 52..164 libres).
+                val rL = (10f + 19f * (1f - prog)) * sx
+                val rR = (10f + 19f * prog) * sx
+                val cL = Offset(X(92f), Y(108f))
+                val cR = Offset(X(208f), Y(108f))
                 fun pack(c: Offset, r: Float) {
                     drawCircle(Color(0xFF241A12), r, c)
                     var rr = r
-                    while (rr > 22f * sx) {
+                    while (rr > 20f * sx) {
                         rr -= 5f * sx
                         drawCircle(Color(0xFF17110B), rr, c, style = Stroke(1.2f * sx))
                     }
@@ -293,28 +348,28 @@ fun CassetteView(
                 pack(cL, rL); pack(cR, rR)
                 fun hub(c: Offset, angle: Float) {
                     rotate(angle, c) {
-                        drawCircle(Color(0xFFE8E6FF), 21f * sx, c, style = Stroke(5f * sx))
-                        drawCircle(Color(0xFF0D071F), 13f * sx, c)
-                        drawCircle(Color(0xFFE8E6FF), 13f * sx, c, style = Stroke(2f))
+                        drawCircle(Color(0xFFE8E6FF), 19f * sx, c, style = Stroke(5f * sx))
+                        drawCircle(Color(0xFF0D071F), 12f * sx, c)
+                        drawCircle(Color(0xFFE8E6FF), 12f * sx, c, style = Stroke(2f))
                         for (i in 0 until 6) {
                             val a = Math.toRadians((i * 60).toDouble())
-                            val tip = Offset(c.x + (11f * sx * cos(a)).toFloat(), c.y + (11f * sy * sin(a)).toFloat())
+                            val tip = Offset(c.x + (10f * sx * cos(a)).toFloat(), c.y + (10f * sy * sin(a)).toFloat())
                             drawLine(Color(0xFFE8E6FF), c, tip, strokeWidth = 4f * sx)
                         }
-                        drawCircle(Color(0xFF0D071F), 3.2f * sx, c)
+                        drawCircle(Color(0xFF0D071F), 3f * sx, c)
                     }
                 }
                 hub(cL, angleL); hub(cR, angleR)
-                drawRect(identity.accent, Offset(X(34f), Y(62f)), androidx.compose.ui.geometry.Size(X(244f), Y(98f)), style = Stroke(2f))
-                drawRect(identity.labelBg, Offset(X(74f), Y(166f)), androidx.compose.ui.geometry.Size(X(164f), Y(18f)))
+                // Ventana: solo el marco, sin fondo gris (se ve la serigrafía detrás).
+                drawRect(identity.accent, Offset(X(28f), Y(56f)), androidx.compose.ui.geometry.Size(X(244f), Y(104f)), style = Stroke(2f))
                 val tape = Color(0xFF5A3D24)
-                drawLine(tape, Offset(X(102f), Y(111f) + rL), Offset(X(58f), Y(188f)), 3f)
-                drawLine(tape, Offset(X(58f), Y(188f)), Offset(X(254f), Y(188f)), 3f)
-                drawLine(tape, Offset(X(254f), Y(188f)), Offset(X(210f), Y(111f) + rR), 3f)
-                drawRect(Color(0xFF08040F), Offset(X(134f), Y(183f)), androidx.compose.ui.geometry.Size(X(44f), Y(9f)))
-                drawCircle(Color(0xFFE8E6FF), 8f * sx, Offset(X(58f), Y(188f)))
-                drawCircle(Color(0xFFE8E6FF), 8f * sx, Offset(X(254f), Y(188f)))
-                listOf(Offset(X(22f), Y(50f)), Offset(X(290f), Y(50f)), Offset(X(22f), Y(194f)), Offset(X(290f), Y(194f))).forEach { c ->
+                drawLine(tape, Offset(X(92f), Y(108f) + rL), Offset(X(58f), Y(184f)), S(3f))
+                drawLine(tape, Offset(X(58f), Y(184f)), Offset(X(242f), Y(184f)), S(3f))
+                drawLine(tape, Offset(X(242f), Y(184f)), Offset(X(208f), Y(108f) + rR), S(3f))
+                drawRect(Color(0xFF08040F), Offset(X(128f), Y(179f)), androidx.compose.ui.geometry.Size(X(44f), Y(9f)))
+                drawCircle(Color(0xFFE8E6FF), 7f * sx, Offset(X(58f), Y(184f)))
+                drawCircle(Color(0xFFE8E6FF), 7f * sx, Offset(X(242f), Y(184f)))
+                listOf(Offset(X(20f), Y(32f)), Offset(X(280f), Y(32f)), Offset(X(20f), Y(178f)), Offset(X(280f), Y(178f))).forEach { c ->
                     drawCircle(Color(0xFF0B0218), 4f * sx, c)
                     drawLine(identity.accent, Offset(c.x - 3f * sx, c.y), Offset(c.x + 3f * sx, c.y), 1f)
                     drawLine(identity.accent, Offset(c.x, c.y - 3f * sy), Offset(c.x, c.y + 3f * sy), 1f)
@@ -327,15 +382,15 @@ fun CassetteView(
                         typeface = if (identity.bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.MONOSPACE
                         isAntiAlias = true
                     }
-                    drawText("PIXEL TAPE", X(18f), Y(53f), brandPaint)
+                    drawText("PIXEL TAPE", X(16f), Y(42f), brandPaint)
                     val smallPaint = android.graphics.Paint().apply {
                         color = android.graphics.Color.rgb((identity.onShellText.red * 255).toInt(), (identity.onShellText.green * 255).toInt(), (identity.onShellText.blue * 255).toInt())
                         textSize = 9f * sx
                         typeface = android.graphics.Typeface.MONOSPACE
                         isAntiAlias = true
                     }
-                    drawText(identity.typeLabel, X(238f), Y(53f), smallPaint)
-                    drawText("No " + identity.serial, X(238f), Y(178f), smallPaint)
+                    drawText(identity.typeLabel, X(230f), Y(42f), smallPaint)
+                    drawText("No " + identity.serial, X(230f), Y(176f), smallPaint)
                 }
             }
         }

@@ -88,6 +88,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     var playbackSource by mutableStateOf("remote")
     var upNextEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
     var recentEntries by mutableStateOf<List<RemoteEntry>>(emptyList())
+    var deckCoverMode by mutableStateOf(false)
     var sleepEndsAtMs by mutableStateOf(0L)
     var sleepRemainingSec by mutableStateOf(0L)
     var sleepMode by mutableStateOf("") // "" | "track" | "queue" | minutos
@@ -380,8 +381,15 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
     fun syncPlayState() {
         val c = controller ?: return
         val idx = c.currentMediaItemIndex
+        var title = PlayerState._state.value.title
+        var subtitle = PlayerState._state.value.subtitle
         if (upNextEntries.isNotEmpty() && idx in upNextEntries.indices) {
             queueIndex = idx; localIndex = idx
+            // Publica siempre el tema ACTUAL de la cola: si no, al cambiar
+            // de pista quedan título/subtítulo (y su portada) del tema anterior.
+            val cur = upNextEntries[idx]
+            title = cur.name
+            subtitle = if (playbackSource == "local") "💾 " + cur.remotePath else cur.remotePath
             // Sleep timer: fin de tema/cola al cambiar de pista.
             val key = idx.toString() + "|" + upNextEntries[idx].remotePath
             if (sleepMode.isNotBlank() && lastSleepTrackKey.isNotBlank() && key != lastSleepTrackKey) {
@@ -392,7 +400,7 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             }
             if (sleepMode.isNotBlank()) lastSleepTrackKey = key
         }
-        PlayerState.publish(c, PlayerState._state.value.title, PlayerState._state.value.subtitle)
+        PlayerState.publish(c, title, subtitle)
     }
 
     fun setSleepTimer(mode: String) {
@@ -1233,14 +1241,49 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         }
     }
 
+    /**
+     * Portada para una entrada concreta de la cola: misma fuente, carpeta exacta
+     * (o padre) y nombre de portada primero. Nunca usa imágenes de otra fuente
+     * ni el listado de otra carpeta (bug: salía la portada del álbum anterior).
+     */
+    fun coverEntryForEntry(entry: RemoteEntry): RemoteEntry? {
+        val folder = entry.remotePath.substringBeforeLast('/')
+        val parent = folder.substringBeforeLast('/')
+        val stem = entry.name.substringBeforeLast('.', "").lowercase()
+        fun isCoverName(n: String, ext: String): Boolean {
+            val ln = n.lowercase()
+            return ln == "folder.${ext.lowercase()}" || ln == "cover.${ext.lowercase()}" || ln == "front.${ext.lowercase()}" ||
+                ln.substringBeforeLast('.') == stem
+        }
+        fun inDir(p: String, dir: String): Boolean = p.substringBeforeLast('/') == dir
+        // 1) Listado actual de EXPLORAR, SOLO de la misma fuente y carpeta exacta/padre.
+        val scoped = entries.filter { it.isImage() && it.sourceId == entry.sourceId }
+        scoped.firstOrNull { inDir(it.remotePath, folder) && isCoverName(it.name, it.ext) }?.let { return it }
+        if (parent.isNotBlank()) scoped.firstOrNull { inDir(it.remotePath, parent) && isCoverName(it.name, it.ext) }?.let { return it }
+        scoped.firstOrNull { inDir(it.remotePath, folder) }?.let { return it }
+        if (parent.isNotBlank()) scoped.firstOrNull { inDir(it.remotePath, parent) }?.let { return it }
+        // 2) LOCAL: misma fuente y carpeta exacta/padre, nombre de portada primero.
+        val localImgs = tracks.filter {
+            it.ext.lowercase() in IMAGE_EXTS && it.sourceId == entry.sourceId
+        }
+        val localCoverNullable = localImgs.firstOrNull { inDir(it.remotePath, folder) && isCoverName(it.name, it.ext) }
+            ?: if (parent.isNotBlank()) localImgs.firstOrNull { inDir(it.remotePath, parent) && isCoverName(it.name, it.ext) } else null
+            ?: localImgs.firstOrNull { inDir(it.remotePath, folder) }
+            ?: if (parent.isNotBlank()) localImgs.firstOrNull { inDir(it.remotePath, parent) } else null
+        val localCover = localCoverNullable ?: return null
+        return RemoteEntry(localCover.name, localCover.remotePath, localCover.remotePath, false, localCover.size, localCover.ext, localCover.sourceId, localCover.sourceName)
+    }
+
     fun coverEntryFor(path: String, sourceId: String?): RemoteEntry? {
         val clean = (path.removePrefix("💾 ").trim())
         if (clean.isBlank() || clean == strings.s_noCassette) return null
         val folder = clean.substringBeforeLast('/', "")
         val parent = folder.substringBeforeLast('/', "")
         val stem = clean.substringAfterLast('/').substringBeforeLast('.', "")
+        // Coincidencia EXACTA de carpeta (incl. raíz ""): "" NO significa "cualquier carpeta".
+        // (Antes, padre="" devolvía la primera imagen del listado actual: el álbum anterior.)
         fun matchesFolder(e: RemoteEntry, dir: String): Boolean =
-            dir.isBlank() || e.remotePath.substringBeforeLast('/') == dir
+            e.remotePath.substringBeforeLast('/') == dir
         fun isCoverName(e: RemoteEntry): Boolean {
             val n = e.name.lowercase()
             return n == "folder.${e.ext}" || n == "cover.${e.ext}" || n == "front.${e.ext}" ||
@@ -1249,19 +1292,26 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val scoped = entries.filter { e ->
             e.isImage() && (sourceId == null || e.sourceId == sourceId)
         }
-        return scoped.firstOrNull { e -> matchesFolder(e, folder) && isCoverName(e) }
-            ?: scoped.firstOrNull { e -> matchesFolder(e, folder) }
-            ?: scoped.firstOrNull { e -> matchesFolder(e, parent) && isCoverName(e) }
-            ?: scoped.firstOrNull { e -> matchesFolder(e, parent) }
-            ?: run {
-                // Portada conocida por ruta en LOCAL (sin estar en la lista actual).
-                val localCover = tracks.firstOrNull { t ->
-                    t.ext.lowercase() in IMAGE_EXTS &&
-                        (t.remotePath.substringBeforeLast('/') == folder ||
-                            t.remotePath.substringBeforeLast('/') == parent)
-                } ?: return null
-                RemoteEntry(localCover.name, localCover.remotePath, localCover.remotePath, false, localCover.size, localCover.ext, localCover.sourceId, localCover.sourceName)
-            }
+        // Nombre de portada primero (carpeta, luego padre); cualquier imagen después.
+        scoped.firstOrNull { e -> matchesFolder(e, folder) && isCoverName(e) }?.let { return it }
+        if (parent.isNotBlank()) scoped.firstOrNull { e -> matchesFolder(e, parent) && isCoverName(e) }?.let { return it }
+        scoped.firstOrNull { e -> matchesFolder(e, folder) }?.let { return it }
+        if (parent.isNotBlank()) scoped.firstOrNull { e -> matchesFolder(e, parent) }?.let { return it }
+        // Portada conocida por ruta en LOCAL (sin estar en la lista actual), de la fuente pedida si la hay.
+        fun isCoverTrack(t: LocalTrackEntity): Boolean {
+            val n = t.name.lowercase()
+            return n == "folder.${t.ext.lowercase()}" || n == "cover.${t.ext.lowercase()}" || n == "front.${t.ext.lowercase()}" ||
+                n.substringBeforeLast('.') == stem.lowercase()
+        }
+        val localImgs = tracks.filter { t ->
+            t.ext.lowercase() in IMAGE_EXTS && (sourceId == null || t.sourceId == sourceId)
+        }
+        val localCoverNullable = localImgs.firstOrNull { it.remotePath.substringBeforeLast('/') == folder && isCoverTrack(it) }
+            ?: if (parent.isNotBlank()) localImgs.firstOrNull { it.remotePath.substringBeforeLast('/') == parent && isCoverTrack(it) } else null
+            ?: localImgs.firstOrNull { it.remotePath.substringBeforeLast('/') == folder }
+            ?: if (parent.isNotBlank()) localImgs.firstOrNull { it.remotePath.substringBeforeLast('/') == parent } else null
+        val localCover = localCoverNullable ?: return null
+        return RemoteEntry(localCover.name, localCover.remotePath, localCover.remotePath, false, localCover.size, localCover.ext, localCover.sourceId, localCover.sourceName)
     }
 
     suspend fun findCoverEntryForPlay(path: String): RemoteEntry? = withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1271,6 +1321,12 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
         val folder = clean.substringBeforeLast('/', "")
         val parent = folder.substringBeforeLast('/', "")
         val grandparent = parent.substringBeforeLast('/', "")
+        val stem = clean.substringAfterLast('/').substringBeforeLast('.', "").lowercase()
+        fun isCoverNamed(e: RemoteEntry): Boolean {
+            val n = e.name.lowercase()
+            return n.startsWith("folder.") || n.startsWith("cover.") || n.startsWith("front.") ||
+                (n.substringBeforeLast('.') == stem && stem.isNotBlank())
+        }
         if (folder.isBlank()) return@withContext null
         // Fuente dueña de la pista si está en la cola actual; si no, la activa.
         val queueEntry = (queueEntries + localQueueEntries).firstOrNull { it.remotePath == clean }
@@ -1287,7 +1343,9 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
                     coverListCache[cacheKey] = it
                 }
             } ?: continue
-            listed.firstOrNull { it.isImage() }?.let { img ->
+            val imgs = listed.filter { it.isImage() }
+            // Nombre de portada primero; cualquier imagen de ESTA carpeta después (nunca de otra).
+            (imgs.firstOrNull { isCoverNamed(it) } ?: imgs.firstOrNull())?.let { img ->
                 return@withContext img.copy(sourceId = src.id, sourceName = src.label())
             }
         }
@@ -1658,10 +1716,35 @@ fun PixelTapeApp(vm: AppViewModel) {
                                 )
                             }
                         }
-                        else -> {
+                        Tab.SETTINGS -> {
                             LedDot(on = true, size = 10.dp)
                             Spacer(Modifier.width(6.dp))
                             Text(vm.strings.s_online, color = PixelGreen, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                        }
+                        Tab.PLAY -> {
+                            val psHeader by PlayerState.state.collectAsState()
+                            val hasCover = vm.deckCoverMode || psHeader.hasCover
+                            if (hasCover) {
+                                Box(
+                                    Modifier.background(if (vm.deckCoverMode) PixelYellow else PixelCyan)
+                                        .border(2.dp, Color.Black)
+                                        .clickable { vm.deckCoverMode = !vm.deckCoverMode }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        if (vm.deckCoverMode) vm.strings.s_deckCassette else vm.strings.s_deckCover,
+                                        color = Color.Black,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            } else {
+                                LedDot(on = true, size = 10.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(vm.strings.s_online, color = PixelGreen, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                            }
                         }
                     }
                 }
@@ -1739,20 +1822,29 @@ fun PlayScreen(vm: AppViewModel) {
     var playCoverKey by remember { mutableStateOf("") }
     var playCoverEntry by remember { mutableStateOf<RemoteEntry?>(null) }
     var deckMode by remember { mutableStateOf("cassette") }
-    val showBigCover = deckMode == "cover" && playCover != null
+    val showBigCover = (deckMode == "cover" || vm.deckCoverMode) && playCover != null
     LaunchedEffect(ps.subtitle) {
         val key = ps.subtitle
         playCoverKey = key
         playCover = null
         playCoverEntry = null
+        PlayerState.publishHasCover(false)
         if (key.isBlank() || key.contains(vm.strings.s_noCassette)) return@LaunchedEffect
-        val entry = vm.coverEntryFor(key, null) ?: vm.findCoverEntryForPlay(key) ?: return@LaunchedEffect
+        // Tema actual de la cola según el subtítulo: su fuente manda (sin cruzar a otra fuente).
+        val cleanKey = key.removePrefix("💾 ").trim()
+        val curEntry = vm.upNextEntries.firstOrNull { it.remotePath == cleanKey }
+        val entry = (curEntry?.let { vm.coverEntryForEntry(it) }
+            ?: vm.coverEntryFor(key, curEntry?.sourceId)
+            ?: curEntry?.let { vm.findCoverEntryForPlay(it.remotePath) }
+            ?: vm.findCoverEntryForPlay(key)) ?: return@LaunchedEffect
         playCoverEntry = entry
         runCatching {
             val bytes = vm.fetchCoverBytesForPlay(entry)
-            if (playCoverKey == key) {
+            // Solo se muestra si sigue siendo el tema actual (evita portada de otro tema tras un salto rápido).
+            if (playCoverKey == key && ps.subtitle == key) {
                 val bmp = decodeBitmap(bytes, 512)
                 playCover = bmp
+                PlayerState.publishHasCover(bmp != null)
                 if (bmp != null) {
                     val accent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                         dominantAccentColor(bmp)
@@ -1789,21 +1881,13 @@ fun PlayScreen(vm: AppViewModel) {
                             )
                         }
                     } else {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            CoverImage(
-                                bitmap = playCover,
-                                contentDescription = vm.strings.s_viewCover,
-                                modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth(0.55f).aspectRatio(1f).border(2.dp, accentColor)
-                                    .clickable { playCoverEntry?.let { vm.openCover(it) } }
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
                         CassetteView(
                             title = ps.title,
                             playing = ps.isPlaying,
                             progress = if (ps.durationMs > 0) ps.positionMs.toFloat() / ps.durationMs.toFloat() else 0.08f,
                             albumKey = albumKeyOf(ps.subtitle, ps.title),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            cover = playCover
                         )
                     }
                 } else {
@@ -1814,25 +1898,6 @@ fun PlayScreen(vm: AppViewModel) {
                         albumKey = albumKeyOf(ps.subtitle, ps.title),
                         modifier = Modifier.fillMaxWidth()
                     )
-                }
-                if (playCover != null) {
-                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-                        Box(
-                            Modifier.background(if (showBigCover) PixelYellow else accentColor)
-                                .border(2.dp, Color.Black)
-                                .clickable { deckMode = if (showBigCover) "cassette" else "cover" }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                if (showBigCover) vm.strings.s_deckCassette else vm.strings.s_deckCover,
-                                color = Color.Black,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
-                                maxLines = 1
-                            )
-                        }
-                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
