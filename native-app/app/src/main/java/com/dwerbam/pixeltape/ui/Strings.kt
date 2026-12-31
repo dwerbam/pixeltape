@@ -236,6 +236,7 @@ class Strings(val lang: AppLang) {
     val s_podcastOnlineOnly get() = pick(lang, "Online only", "Solo online", "Solo online", "En ligne seulement", "Nur online", "Só online")
     val s_podcastSearchResults get() = pick(lang, "SEARCH RESULTS", "RESULTADOS DE BÚSQUEDA", "RISULTATI DI RICERCA", "RÉSULTATS DE RECHERCHE", "SUCHERGEBNISSE", "RESULTADOS DA PESQUISA")
     val s_podcastCloseSearch get() = pick(lang, "✕ Close search", "✕ Cerrar búsqueda", "✕ Chiudi ricerca", "✕ Fermer la recherche", "✕ Suche schließen", "✕ Fechar pesquisa")
+    val s_podcastBackToChannels get() = pick(lang, "← My channels", "← Mis canales", "← I miei canali", "← Mes chaînes", "← Meine Kanäle", "← Meus canais")
     val s_language get() = pick(lang, "LANGUAGE", "IDIOMA", "LINGUA", "LANGUE", "SPRACHE", "IDIOMA")
 
     val s_certTitle get() = pick(lang, "🔒 Unverified certificate", "🔒 Certificado no verificado", "🔒 Certificato non verificato", "🔒 Certificat non vérifié", "🔒 Nicht verifiziertes Zertifikat", "🔒 Certificado não verificado")
