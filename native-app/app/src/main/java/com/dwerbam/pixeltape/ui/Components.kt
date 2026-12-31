@@ -342,7 +342,7 @@ fun CassetteView(
     }
 }
 
-/** Marquesina: si el texto no cabe, se desplaza en bucle con pausa; si cabe, queda fijo. */
+/** Cinta continua: si el texto no cabe, se dibuja duplicado con hueco y se desplaza sin salto; si cabe, queda fijo. */
 @Composable
 fun TickerText(
     text: String,
@@ -366,8 +366,12 @@ fun TickerText(
     }
     val textWidthPx = measured.size.width.toFloat()
     val overflow = containerWidthPx > 0f && textWidthPx > containerWidthPx + 1f
-    val shiftDp = if (overflow) with(density) { (textWidthPx - containerWidthPx).toDp() } else 0.dp
-    val durationMs = if (overflow) (shiftDp.value * 55f).toInt().coerceIn(1400, 16000) else 1
+    // Ciclo = texto + hueco; velocidad constante ≈ 45 dp/s, sin pausa ni rebote.
+    val gapPx = with(density) { 48.dp.toPx() }
+    val cyclePx = textWidthPx + gapPx
+    val durationMs = if (overflow && cyclePx > 0f) {
+        with(density) { (cyclePx.toDp().value * 1000f / 45f).toInt() }.coerceIn(1200, 30000)
+    } else 1
     val anim = rememberInfiniteTransition(label = "ticker")
     val offsetFraction by anim.animateFloat(
         initialValue = 0f,
@@ -375,7 +379,6 @@ fun TickerText(
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = durationMs,
-                delayMillis = if (overflow) 1400 else 0,
                 easing = androidx.compose.animation.core.LinearEasing
             ),
             repeatMode = RepeatMode.Restart
@@ -389,13 +392,26 @@ fun TickerText(
             .onSizeChanged { if (it.width > 0) containerWidthPx = it.width.toFloat() }
     ) {
         Canvas(Modifier.fillMaxWidth().height(with(density) { fontSize.toDp() * 1.35f })) {
-            val shiftPx = -offsetFraction * (textWidthPx - containerWidthPx).coerceAtLeast(0f)
-            val x = when (textAlign) {
-                TextAlign.Center -> if (!overflow) (size.width - textWidthPx) / 2f else shiftPx
-                TextAlign.End -> if (!overflow) size.width - textWidthPx else shiftPx
-                else -> shiftPx
+            if (!overflow) {
+                val x = when (textAlign) {
+                    TextAlign.Center -> (size.width - textWidthPx) / 2f
+                    TextAlign.End -> size.width - textWidthPx
+                    else -> 0f
+                }
+                drawText(measurer, text, style = style, topLeft = Offset(x, 0f), maxLines = 1, softWrap = false)
+            } else {
+                // Dos copias separadas por el hueco: al completar un ciclo, la
+                // segunda ocupa el sitio de la primera y el bucle no salta.
+                // Solo se dibujan las que intersectan el contenedor visible
+                // (drawText con origen muy negativo lanza maxWidth < 0 en Compose 1.7).
+                val shiftPx = -offsetFraction * cyclePx
+                val starts = listOf(shiftPx, shiftPx + cyclePx, shiftPx + cyclePx * 2f)
+                for (sx0 in starts) {
+                    if (sx0 + textWidthPx > 0f && sx0 < size.width) {
+                        drawText(measurer, text, style = style, topLeft = Offset(sx0, 0f), maxLines = 1, softWrap = false)
+                    }
+                }
             }
-            drawText(measurer, text, style = style, topLeft = Offset(x, 0f), maxLines = 1, softWrap = false)
         }
         // Medición del contenedor cuando este aún no tiene ancho (primer frame).
         if (containerWidthPx == 0f) {

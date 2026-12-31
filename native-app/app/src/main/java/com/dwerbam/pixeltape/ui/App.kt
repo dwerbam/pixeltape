@@ -1767,7 +1767,7 @@ fun PlayScreen(vm: AppViewModel) {
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         TickerText(displayTitle(ps.title), color = PixelGreen, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        if (ps.subtitle.isNotBlank()) TickerText(displayTitle(ps.subtitle), color = PixelMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        if (ps.subtitle.isNotBlank()) TickerText(displayTitle(ps.subtitle), color = PixelMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }
             }
