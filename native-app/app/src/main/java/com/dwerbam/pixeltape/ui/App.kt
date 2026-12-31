@@ -535,7 +535,12 @@ class AppViewModel(context: Context) : androidx.lifecycle.ViewModel() {
             val keepNew = eps.take(3).map { it.episodeKey }.toSet()
             for (ep in eps) {
                 val shouldNew = ep.episodeKey in keepNew
-                if (shouldNew != ep.isNew) config.dao.upsertPodcastEpisode(ep.copy(isNew = shouldNew))
+                if (shouldNew) {
+                    // Volver a nuevo = sin escuchar: limpia marca de escuchado/posición.
+                    config.dao.upsertPodcastEpisode(ep.copy(isNew = true, playedAtMs = 0L, playPositionMs = 0L))
+                } else if (ep.isNew) {
+                    config.dao.upsertPodcastEpisode(ep.copy(isNew = false))
+                }
             }
             reloadPodcastEpisodes()
             setStatus(strings.s_podcastMarkAllNew)

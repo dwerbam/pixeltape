@@ -126,8 +126,12 @@ fun PodcastsScreen(vm: AppViewModel) {
     val feedById = remember(vm.podcastFeeds) { vm.podcastFeeds.associateBy { it.id } }
     val mixedNewUnplayed = remember(vm.podcastEpisodesByFeed, vm.podcastSelectedFeedId) {
         vm.podcastEpisodesByFeed.values.flatten()
-            .filter { it.isNew && it.playedAtMs == 0L }
+            // Todos los marcados NEW: si un canal dice "2 NEW", esos 2 salen aquí.
+            // (Exigir playedAtMs==0 escondía episodios marcados NEW tras
+            //  "Mark all played" + "Mark latest 3 as new".)
+            .filter { it.isNew }
             .sortedByDescending { it.pubDateMs }
+            .distinctBy { it.episodeKey }
     }
 
     if (channelOpen && selectedFeed != null) {
